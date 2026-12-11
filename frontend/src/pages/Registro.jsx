@@ -65,6 +65,14 @@ export default function Registro() {
     && contrasenaValida
     && repeticionCoincide;
 
+  /**
+   * El alta es de uso interno exclusivo: solo el dominio corporativo.
+   * El backend vuelve a comprobarlo (es la regla que decide); esto solo
+   * evita que el usuario llegue al error del servidor.
+   */
+  const correoInvalido = formulario.email.trim() !== ''
+    && !formulario.email.trim().toLowerCase().endsWith('@cintac.cl');
+
   if (cargando) {
     return (
       <div className="acceso">
@@ -168,12 +176,18 @@ export default function Registro() {
               />
             </Campo>
 
-            <Campo etiqueta="Correo electronico" htmlFor="email-registro" requerido>
+            <Campo
+              etiqueta="Correo electronico"
+              htmlFor="email-registro"
+              requerido
+              ayuda="Uso interno exclusivo: debe ser un correo institucional @cintac.cl."
+              error={correoInvalido ? 'El correo debe ser del dominio @cintac.cl.' : null}
+            >
               <input
                 id="email-registro"
                 name="email"
                 type="email"
-                className={`control${error?.detalle?.email ? ' control--error' : ''}`}
+                className={`control${error?.detalle?.email || correoInvalido ? ' control--error' : ''}`}
                 value={formulario.email}
                 onChange={(e) => cambiar('email', e.target.value)}
                 placeholder="usuario@cintac.cl"

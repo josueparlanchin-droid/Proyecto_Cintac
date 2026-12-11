@@ -6,8 +6,11 @@
  * Formatos aceptados: .xlsx y .csv (misma interfaz, misma validacion).
  * La planilla se interpreta como una tabla donde cada fila es una ruta:
  *
- *   puerto_origen | puerto_destino | tipo_contenedor | precio_usd | dias_viaje_base | capacidad_max_tn
- *   CNSHA         | CLVAP          | 40HC            | 2450       | 32              | 25
+ *   puerto_origen | puerto_destino | tipo_contenedor | tipo_operacion | precio_usd | dias_viaje_base | capacidad_max_tn
+ *   CNSHA         | CLVAP          | 40HC            | IMPORTACION   | 2450       | 32              | 25
+ *
+ * `tipo_operacion` es opcional: si la columna no viene, la tarifa se
+ * importa como IMPORTACION.
  *
  * La importacion es idempotente: correrla dos veces actualiza las rutas
  * existentes en vez de duplicarlas.
@@ -21,7 +24,9 @@ import { ApiError } from '../utils/ApiError.js';
 import {
   CAPACIDAD_POR_TIPO,
   TIPO_CONTENEDOR_DEFAULT,
+  TIPO_OPERACION_DEFAULT,
   TIPOS_CONTENEDOR,
+  TIPOS_OPERACION,
   MAX_TONELADAS_POR_CONTENEDOR,
 } from '../utils/constantes.js';
 
@@ -30,6 +35,7 @@ const COLUMNAS = {
   origen: ['puerto_origen', 'origen', 'puerto origen', 'puerto_de_origen', 'origen_codigo'],
   destino: ['puerto_destino', 'destino', 'puerto destino', 'puerto_de_destino', 'destino_codigo'],
   tipo: ['tipo_contenedor', 'contenedor', 'tipo', 'tipo de contenedor'],
+  operacion: ['tipo_operacion', 'operacion', 'tipo de operacion', 'tipo operacion'],
   precio: ['precio_usd', 'precio', 'valor_usd', 'tarifa', 'flete_usd'],
   dias: ['dias_viaje_base', 'dias_viaje', 'dias', 'transito_dias', 'dias_transito'],
   capacidad: ['capacidad_max_tn', 'capacidad', 'max_tn', 'capacidad_toneladas'],
@@ -90,6 +96,12 @@ function hojaAMatrix(hoja) {
       const tipoCrudo = String(leer('tipo') ?? '').trim().toUpperCase();
       const tipo = tipoCrudo || TIPO_CONTENEDOR_DEFAULT;
 
+      // La operacion comercial separa importacion de exportacion. Si la
+      // columna no viene, la tarifa es de importacion (que es lo que la
+      // mayoria de las planillas maneja).
+      const operacionCruda = String(leer('operacion') ?? '').trim().toUpperCase();
+      const tipoOperacion = operacionCruda || TIPO_OPERACION_DEFAULT;
+
       const capacidadLeida = leer('capacidad');
       const capacidadNumero = Number(capacidadLeida);
       const capacidad =
@@ -101,6 +113,7 @@ function hojaAMatrix(hoja) {
         origen: String(leer('origen') ?? '').trim(),
         destino: String(leer('destino') ?? '').trim(),
         tipo,
+        tipoOperacion,
         precio: Number(leer('precio')),
         dias: leer('dias') === undefined || Number(leer('dias')) === 0 ? null : Number(leer('dias')),
         capacidad,
@@ -218,6 +231,15 @@ export async function importarDesdeBuffer(buffer, nombreArchivo = 'planilla') {
         continue;
       }
 
+      if (!TIPOS_OPERACION.includes(fila.tipoOperacion)) {
+        resumen.omitidas += 1;
+        resumen.errores.push({
+          fila: numeroFila,
+          motivo: `tipo_operacion invalido: "${fila.tipoOperacion}" (valores: ${TIPOS_OPERACION.join(', ')})`,
+        });
+        continue;
+      }
+
       if (!Number.isFinite(fila.precio) || fila.precio <= 0) {
         resumen.omitidas += 1;
         resumen.errores.push({ fila: numeroFila, motivo: `precio_usd invalido: "${fila.precio}"` });
@@ -240,6 +262,7 @@ export async function importarDesdeBuffer(buffer, nombreArchivo = 'planilla') {
         puerto_origen_id: origen.id,
         puerto_destino_id: destino.id,
         tipo_contenedor: fila.tipo,
+        tipo_operacion: fila.tipoOperacion,
         precio_usd: fila.precio,
         dias_viaje_base: fila.dias ?? 30,
         capacidad_max_tn: fila.capacidad,
@@ -254,9 +277,10 @@ export async function importarDesdeBuffer(buffer, nombreArchivo = 'planilla') {
 }
 
 /**
- * @returns {Promise<object[]>} Todas las rutas tarifadas, agrupables para la UI.
+ * @param {string|null} [tipoOperacion] - Acota el listado a una operacion.
+ * @returns {Promise<object[]>} Todas las rutas tarifadas, agrupables por la UI.
  */
-export async function listarTarifas() {
-  return tarifaModel.listar();
+export async function listarTarifas(tipoOperacion = null) {
+  return tarifaModel.listar(tipoOperacion);
 }
 

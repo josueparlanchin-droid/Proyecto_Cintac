@@ -261,6 +261,23 @@ async function main() {
     const titulo = await evaluar(`document.title`);
     comprobar('El documento tiene el titulo institucional', /Cintac/i.test(titulo ?? ''), `title="${titulo}"`);
 
+    // Uso interno exclusivo: la aplicacion no debe indexarse.
+    const metaRobots = await evaluar(`
+      document.querySelector('meta[name="robots"]')?.getAttribute('content') ?? ''
+    `);
+    comprobar(
+      'El documento declara que no debe indexarse (uso interno)',
+      /noindex/i.test(metaRobots) && /nofollow/i.test(metaRobots),
+      `meta robots="${metaRobots}"`,
+    );
+
+    const robotsTxt = await fetch(`${FRONTEND}/robots.txt`).then((r) => r.text());
+    comprobar(
+      'robots.txt prohibe el rastreo de toda la aplicacion',
+      /user-agent:\s*\*/i.test(robotsTxt) && /disallow:\s*\//i.test(robotsTxt),
+      robotsTxt.split('\n')[0]?.trim(),
+    );
+
     const textoLogin = await evaluar(`document.body.innerText`);
     comprobar('Se muestra el modulo de acceso a la aplicacion', /CINTAC/i.test(textoLogin ?? ''));
 
@@ -516,6 +533,58 @@ async function main() {
     comprobar('Se muestra el tiempo de transito', texto.includes('tiempo de transito'));
     comprobar('Se muestra el costo total', texto.includes('costo total'));
 
+    // El selector de operacion es un dato estructural de la cotizacion: esta
+    // visible sin abrir "Opciones avanzadas" y arranca en importacion.
+    const operacionInicial = await evaluar(`
+      (() => {
+        const select = document.getElementById('tipoOperacion');
+        return { valor: select?.value ?? '', opciones: select?.options.length ?? 0 };
+      })()
+    `);
+    comprobar(
+      'El selector de tipo de operacion existe y arranca en importacion',
+      operacionInicial.valor === 'IMPORTACION' && operacionInicial.opciones === 2,
+      `valor="${operacionInicial.valor}", opciones=${operacionInicial.opciones}`,
+    );
+
+    // Los costos opcionales se suman al total y se muestran desglosados.
+    await llenar([
+      ['fleteLocal', '800'],
+      ['gastosPuerto', '350'],
+    ]);
+    await new Promise((r) => setTimeout(r, 300));
+    await evaluar(`
+      Array.from(document.querySelectorAll('button'))
+        .find(b => b.textContent.includes('Calcular cotizacion'))
+        ?.click()
+    `);
+    await new Promise((r) => setTimeout(r, 2500));
+
+    const desgloseConExtras = await evaluar(`
+      (() => {
+        const filas = Array.from(document.querySelectorAll('.desglose__fila')).map(fila => ({
+          etiqueta: fila.querySelector('.desglose__etiqueta')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+          valor: fila.querySelector('.desglose__valor')?.textContent.trim() ?? '',
+        }));
+        const total = filas.find(f => f.etiqueta.includes('Costo total'));
+        return { filas, total: total?.valor ?? '' };
+      })()
+    `);
+
+    const filaFleteLocal = desgloseConExtras.filas.find((f) => f.etiqueta.includes('Flete local'));
+    const filaGastos = desgloseConExtras.filas.find((f) => f.etiqueta.includes('Gastos en puerto'));
+
+    comprobar(
+      'El desglose muestra el flete local informado',
+      filaFleteLocal?.valor.includes('800') === true,
+      `valor="${filaFleteLocal?.valor ?? ''}"`,
+    );
+    comprobar(
+      'El desglose muestra los gastos en puerto informados',
+      filaGastos?.valor.includes('350') === true,
+      `valor="${filaGastos?.valor ?? ''}"`,
+    );
+
     // 50.000 kg = 50 tn -> exactamente 2 contenedores de 25 tn.
     const valorContenedores = await evaluar(`
       (() => {
@@ -614,6 +683,66 @@ async function main() {
     comprobar('El flete de 18.000 kg en Callao es USD 900', /900/.test(resultadoCallao?.flete ?? ''), `valor="${resultadoCallao?.flete ?? ''}"`);
     comprobar('La ruta Callao muestra la comparativa de tarifas', resultadoCallao?.comparativa === true);
 
+    // ---------------- Operacion: exportacion ----------------
+    // Al cambiar el tipo de operacion se recargan los puertos: en exportacion
+    // el origen es un puerto chileno y el destino uno exterior.
+    await evaluar(`
+      (() => {
+        const select = document.getElementById('tipoOperacion');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
+        setter.call(select, 'EXPORTACION');
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()
+    `);
+    await new Promise((r) => setTimeout(r, 2500));
+
+    const estadoExportacion = await evaluar(`
+      (() => {
+        const origen = document.getElementById('origen');
+        const destino = document.getElementById('destino');
+        return {
+          titulo: document.querySelector('.pagina__titulo')?.textContent.trim() ?? '',
+          origen: origen?.selectedOptions[0]?.textContent ?? '',
+          destino: destino?.selectedOptions[0]?.textContent ?? '',
+        };
+      })()
+    `);
+
+    comprobar(
+      'Al cambiar a exportacion el titulo se actualiza',
+      /exportacion/i.test(estadoExportacion.titulo),
+      `titulo="${estadoExportacion.titulo}"`,
+    );
+    comprobar(
+      'En exportacion el origen preseleccionado es un puerto chileno',
+      /san antonio|valparaiso|san vicente/i.test(estadoExportacion.origen),
+      `origen="${estadoExportacion.origen}"`,
+    );
+    comprobar(
+      'En exportacion el destino preseleccionado es exterior',
+      /shanghai|shenzhen|qingdao|rotterdam|hamburgo|miami|valencia/i.test(estadoExportacion.destino),
+      `destino="${estadoExportacion.destino}"`,
+    );
+
+    // La nota tecnica de los limites de contenedor y de buque. Vive dentro de
+    // "Opciones avanzadas", que esta plegado: se lee el textContent para que
+    // el contenido oculto tambien cuente.
+    const notaTecnica = await evaluar(`
+      (() => {
+        const nota = document.querySelector('.nota-tecnica');
+        return nota ? nota.textContent.replace(/\\s+/g, ' ').trim() : '';
+      })()
+    `);
+    comprobar(
+      'La nota tecnica informa el limite del contenedor y la capacidad del buque',
+      notaTecnica.includes('23 tn') &&
+        notaTecnica.includes('25 tn') &&
+        notaTecnica.includes('24.000') &&
+        notaTecnica.includes('12.000'),
+      `nota="${notaTecnica.slice(0, 120)}"`,
+    );
+
     // ==================================================================
     console.log('\n7. HISTORIAL Y AISLAMIENTO POR ROL');
     // ==================================================================
@@ -626,11 +755,60 @@ async function main() {
     const textoHistorial = (await evaluar(`document.body.innerText`)) ?? '';
     const historial = textoHistorial.toLowerCase();
 
-    comprobar('La vista de historial carga registros', /n\.\d+|#\d+/.test(textoHistorial));
+    comprobar('La vista de historial carga registros', /COT-\d+/.test(textoHistorial));
     comprobar('Jefatura ve el aviso de vista completa', historial.includes('vista completa'));
     comprobar('Jefatura dispone del boton Eliminar', historial.includes('eliminar'));
     comprobar('El historial muestra la paginacion', /mostrando .* cotizaciones/.test(historial));
     comprobar('Las metricas agregadas se muestran', historial.includes('facturacion simulada'));
+
+    // El historial distingue el tipo de operacion y muestra la referencia
+    // correlativa con un unico formato (COT-0193).
+    const insigniaOperacion = await evaluar(`
+      document.querySelectorAll('.insignia--importacion, .insignia--exportacion').length
+    `);
+    comprobar('El historial muestra la insignia de tipo de operacion', Number(insigniaOperacion) > 0, `insignias=${insigniaOperacion}`);
+
+    // El buscador del historial admite la referencia correlativa.
+    const primeraReferencia = await evaluar(`
+      (() => {
+        const celda = document.querySelector('.tabla tbody td strong');
+        return celda ? celda.textContent.trim() : '';
+      })()
+    `);
+    await llenar([['f-busqueda', primeraReferencia]]);
+    await evaluar(`document.querySelector('.filtros button[type="submit"]')?.click()`);
+    await new Promise((r) => setTimeout(r, 2000));
+
+    const trasBuscarReferencia = await evaluar(`
+      (() => {
+        const filas = document.querySelectorAll('.tabla tbody tr');
+        const textos = Array.from(document.querySelectorAll('.tabla tbody td strong')).map(t => t.textContent.trim());
+        return { filas: filas.length, textos };
+      })()
+    `);
+    comprobar(
+      'La busqueda por referencia correlativa (COT-0193) encuentra la cotizacion',
+      trasBuscarReferencia.filas === 1 && trasBuscarReferencia.textos.includes(primeraReferencia),
+      `busqueda="${primeraReferencia}" -> ${trasBuscarReferencia.filas} fila(s)`,
+    );
+
+    // El panel de impacto operacional (solo para Jefatura).
+    const impacto = await evaluar(`
+      (() => {
+        const barras = document.querySelectorAll('.impacto__barra');
+        return {
+          barras: barras.length,
+          manual: document.querySelector('.impacto__barra--manual')?.textContent ?? '',
+          sistema: document.querySelector('.impacto__barra--sistema')?.textContent ?? '',
+          cifras: document.querySelectorAll('.impacto__cifra').length,
+        };
+      })()
+    `);
+    comprobar(
+      'El panel de impacto operacional muestra el comparativo de tiempo',
+      impacto.barras === 2 && impacto.cifras >= 3,
+      `barras=${impacto.barras}, cifras=${impacto.cifras}`,
+    );
 
     // ==================================================================
     console.log('\n8. SESION DEL ANALISTA (sin permisos de administracion)');

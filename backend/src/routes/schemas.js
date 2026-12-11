@@ -11,8 +11,11 @@
 import { z } from 'zod';
 import {
   DIAS_CONTINGENCIA_MAX,
+  DOMINIO_CORREO,
+  MONTO_MAXIMO_COSTO_ADICIONAL,
   PESO_MAXIMO_KG,
   TIPOS_CONTENEDOR,
+  TIPOS_OPERACION,
 } from '../utils/constantes.js';
 
 /** Numero positivo finito, sin notacion cientifica ni valores absurdamente grandes. */
@@ -32,6 +35,24 @@ const numeroPositivoOpcional = (etiqueta, maximo) =>
   z.preprocess(
     (valor) => (valor === '' || valor === null ? undefined : valor),
     numeroPositivo(etiqueta, maximo).optional(),
+  );
+
+/**
+ * Numero no negativo opcional.
+ *
+ * A diferencia de `numeroPositivoOpcional`, este SI acepta el cero: los
+ * costos opcionales (flete local y gastos en puerto) valen cero cuando el
+ * usuario no los conoce, y cero es un dato valido, no un dato faltante.
+ */
+const numeroNoNegativoOpcional = (etiqueta, maximo) =>
+  z.preprocess(
+    (valor) => (valor === '' || valor === null ? undefined : valor),
+    z.coerce
+      .number({ message: `${etiqueta} debe ser numerico.` })
+      .min(0, `${etiqueta} no puede ser negativo.`)
+      .finite(`${etiqueta} debe ser un numero valido.`)
+      .refine((n) => n <= maximo, `${etiqueta} no puede superar ${maximo}.`)
+      .optional(),
   );
 
 /** IDs de base de datos: enteros positivos. */
@@ -67,8 +88,31 @@ export const esquemaCalculo = z
 
     valor_mercaderia_usd: numeroPositivoOpcional('El valor de la mercaderia', 500_000_000),
 
+    /**
+     * Costos opcionales que informa el usuario: traslado inland hasta el
+     * puerto y gastos portuarios. Si no se informan valen cero, y el cero es
+     * un dato valido (a diferencia del valor de la mercaderia, que no
+     * informado significa "no conocido").
+     */
+    costo_flete_local: numeroNoNegativoOpcional('El flete local', MONTO_MAXIMO_COSTO_ADICIONAL),
+    gastos_puerto: numeroNoNegativoOpcional('Los gastos en puerto', MONTO_MAXIMO_COSTO_ADICIONAL),
+
     puerto_origen_id: idPositivo,
     puerto_destino_id: idPositivo,
+
+    /**
+     * IMPORTACION: la carga entra al pais. EXPORTACION: la carga sale.
+     * No es solo una etiqueta: cambia las tarifas disponibles, los puertos
+     * que se ofrecen y la formula del total.
+     */
+    tipo_operacion: z.preprocess(
+      (valor) => (valor === '' || valor === null ? undefined : valor),
+      z
+        .enum([...TIPOS_OPERACION], {
+          message: 'Tipo de operacion no valido.',
+        })
+        .optional(),
+    ),
 
     dias_contingencia: z.coerce
       .number({ message: 'Los dias de contingencia deben ser numericos.' })
@@ -103,6 +147,7 @@ export const esquemaHistorial = z.object({
   puerto_origen_id: idPositivo.optional(),
   puerto_destino_id: idPositivo.optional(),
   busqueda: z.string().trim().max(120).optional(),
+  tipo_operacion: z.enum([...TIPOS_OPERACION]).optional(),
   desde: z.iso.date('La fecha de inicio debe tener formato YYYY-MM-DD.').optional(),
   hasta: z.iso.date('La fecha de termino debe tener formato YYYY-MM-DD.').optional(),
   pagina: z.coerce.number().int().min(1).default(1),
@@ -119,6 +164,7 @@ export const esquemaIdCotizacion = z.object({ id: idPositivo });
 // ------------------------------------------------------------------
 export const esquemaConsultaPuertos = z.object({
   region: z.enum(['CHINA', 'EUROPA', 'AMERICA', 'CHILE']).optional(),
+  tipo_operacion: z.enum([...TIPOS_OPERACION]).optional(),
 });
 
 // ------------------------------------------------------------------
@@ -143,7 +189,14 @@ export const esquemaRegistro = z
       .trim()
       .min(1, 'El correo es obligatorio.')
       .email('El formato del correo no es valido.')
-      .max(160, 'El correo es demasiado largo.'),
+      .max(160, 'El correo es demasiado largo.')
+      // Uso interno exclusivo: solo las cuentas del dominio corporativo pueden
+      // solicitar una cuenta. El dominio se compara en minusculas para que
+      // "Alguien@CINTAC.CL" sea la misma cuenta que "alguien@cintac.cl".
+      .refine(
+        (correo) => correo.toLowerCase().endsWith(`@${DOMINIO_CORREO}`),
+        `El correo debe ser del dominio @${DOMINIO_CORREO}.`,
+      ),
     codigoInvitacion: z
       .string({ message: 'El codigo de invitacion es obligatorio.' })
       .trim()
@@ -232,6 +285,7 @@ export const esquemaCrearPuerto = z
       .object({
         puerto_destino_id: idPositivo,
         tipo_contenedor: z.enum([...TIPOS_CONTENEDOR]).default('40HC'),
+        tipo_operacion: z.enum([...TIPOS_OPERACION]).default('IMPORTACION'),
         precio_usd: numeroPositivo('El precio de la tarifa inicial', 1_000_000),
         dias_viaje_base: z.coerce
           .number({ message: 'Los dias de viaje base deben ser numericos.' })

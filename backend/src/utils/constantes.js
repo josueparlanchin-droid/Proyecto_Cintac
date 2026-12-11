@@ -43,6 +43,41 @@ export const MAX_TONELADAS_POR_CONTENEDOR = 25;
 /** Tipo de contenedor usado por defecto en las simulaciones. */
 export const TIPO_CONTENEDOR_DEFAULT = '40HC';
 
+/**
+ * Tipos de operacion comercial que maneja el cotizador.
+ *
+ * IMPORTACION: la carga entra al pais (China/Europa/America -> Chile, o
+ * Chile -> Peru). EXPORTACION: la carga sale del pais (Chile -> destino
+ * exterior). No es solo una etiqueta: las tarifas, los puertos disponibles y
+ * la formula del total son distintos para cada operacion.
+ */
+export const TIPOS_OPERACION = Object.freeze(['IMPORTACION', 'EXPORTACION']);
+
+/** Operacion usada cuando el cliente no informa ninguna. */
+export const TIPO_OPERACION_DEFAULT = 'IMPORTACION';
+
+/**
+ * Capacidad maxima de un buque portacontenedores, en contenedores.
+ *
+ * Es una cota de la flota, no del calculo: sirve para dejar registro de que
+ * un embarque completo cabe en un Buque. Con el tope de peso actual
+ * (30.000 tn) el maximo son 1.305 contenedores de 25 tn, muy por debajo de
+ * esta capacidad, asi que la nota es informativa.
+ */
+export const CAPACIDAD_BUQUE_20_PIES = 24_000;
+export const CAPACIDAD_BUQUE_40_PIES = 12_000;
+
+/** Tope de los costos opcionales (flete local y gastos en puerto). */
+export const MONTO_MAXIMO_COSTO_ADICIONAL = 500_000_000;
+
+/**
+ * Dominio de correo permitido para el auto-registro.
+ *
+ * La aplicacion es de uso interno exclusivo: solo las cuentas del dominio
+ * corporativo pueden solicitar una cuenta.
+ */
+export const DOMINIO_CORREO = 'cintac.cl';
+
 /** Etiquetas legibles de los roles (evita repetir el switch en el codigo). */
 export const ROLES = Object.freeze({
   ADMIN_COMEX: 'Jefatura Comex',

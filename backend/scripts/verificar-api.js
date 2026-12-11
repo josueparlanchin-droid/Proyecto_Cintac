@@ -231,6 +231,17 @@ async function main() {
       { statusEsperado: 400 },
     );
 
+    // Uso interno exclusivo: solo se aceptan correos del dominio corporativo.
+    await comprobar(
+      'POST /auth/registro - correo que no es @cintac.cl -> 400',
+      pedir('/auth/registro', {
+        metodo: 'POST',
+        cuerpo: { ...cuerpoAlta, email: 'alguien@otraempresa.com' },
+      }),
+      (c) => c.error.codigo === 'VALIDACION_FALLIDA',
+      { statusEsperado: 400 },
+    );
+
     const alta = await comprobar(
       'POST /auth/registro - alta valida -> 201 pendiente, sin token',
       pedir('/auth/registro', { metodo: 'POST', cuerpo: cuerpoAlta }),
@@ -540,6 +551,30 @@ async function main() {
     pedir('/puertos?region=MARSIA', { token: tokenAdmin }),
     (c) => c.error.codigo === 'VALIDACION_FALLIDA',
     { statusEsperado: 400 },
+  );
+
+  // El catalogo depende de la operacion: en importacion se ofrecen los
+  // puertos de entrada y los destinos nacionales; en exportacion, los de
+  // salida Effective y los destinos exteriores.
+  await comprobar(
+    'GET /puertos?tipo_operacion=IMPORTACION -> incluye el puerto de entrada y Callao',
+    pedir('/puertos?tipo_operacion=IMPORTACION', { token: tokenAdmin }),
+    (c) =>
+      c.datos.origen.length > 0 &&
+      c.datos.origen.some((p) => p.codigo === 'CNSHA') &&
+      c.datos.destino.some((p) => p.codigo === 'PECLL'),
+    { mostrar: (c) => `${c.datos.origen.length} origen / ${c.datos.destino.length} destino` },
+  );
+
+  await comprobar(
+    'GET /puertos?tipo_operacion=EXPORTACION -> origen chileno y destino exterior',
+    pedir('/puertos?tipo_operacion=EXPORTACION', { token: tokenAdmin }),
+    (c) =>
+      c.datos.origen.length > 0 &&
+      c.datos.origen.every((p) => p.region === 'CHILE') &&
+      c.datos.destino.length > 0 &&
+      c.datos.destino.every((p) => p.region !== 'CHILE'),
+    { mostrar: (c) => `${c.datos.origen.length} origen / ${c.datos.destino.length} destino` },
   );
 
   const porCodigo = Object.fromEntries(catalogos.datos.origen.concat(catalogos.datos.destino).map((p) => [p.codigo, p.id]));
@@ -879,6 +914,207 @@ async function main() {
     },
   );
 
+  // ---------------- 4b. Operacion, costos opcionales y formula ----------------
+  console.log('\n9b. OPERACION (IMPORTACION / EXPORTACION) Y COSTOS OPCIONALES');
+
+  await comprobar(
+    'La operacion por defecto es IMPORTACION',
+    pedir('/cotizaciones/calcular', {
+      metodo: 'POST',
+      token: tokenAnalista,
+      cuerpo: {
+        peso_kg: 18_000,
+        puerto_origen_id: SAI,
+        puerto_destino_id: PECLL,
+        dias_contingencia: 0,
+        guardar: false,
+      },
+    }),
+    (c) => c.datos.tipo_operacion === 'IMPORTACION',
+    { statusEsperado: 201 },
+  );
+
+  await comprobar(
+    'La exportacion usa la tarifa de exportacion, no la de importacion',
+    pedir('/cotizaciones/calcular', {
+      metodo: 'POST',
+      token: tokenAnalista,
+      cuerpo: {
+        peso_kg: 18_000,
+        puerto_origen_id: SAI,
+        puerto_destino_id: SHA,
+        dias_contingencia: 0,
+        guardar: false,
+        tipo_operacion: 'EXPORTACION',
+      },
+    }),
+    (c) =>
+      c.datos.tipo_operacion === 'EXPORTACION' &&
+      c.datos.tipo_contenedor === '40HC' &&
+      c.datos.cantidad_contenedores === 1 &&
+      c.datos.costo_flete_usd === 2_690,
+    {
+      statusEsperado: 201,
+      mostrar: (c) => `${c.datos.cantidad_contenedores} x ${c.datos.tipo_contenedor}, ${c.datos.costo_flete_usd} USD`,
+    },
+  );
+
+  // En exportacion el valor de la mercaderia es informativo: NO suma al total
+  // y no hay CIF, seguro ni impuesto de importacion.
+  await comprobar(
+    'En exportacion el FOB es informativo y no suma al total',
+    pedir('/cotizaciones/calcular', {
+      metodo: 'POST',
+      token: tokenAnalista,
+      cuerpo: {
+        peso_kg: 18_000,
+        puerto_origen_id: SAI,
+        puerto_destino_id: SHA,
+        dias_contingencia: 0,
+        guardar: false,
+        tipo_operacion: 'EXPORTACION',
+        valor_mercaderia_usd: 54_000,
+        costo_flete_local: 800,
+        gastos_puerto: 350,
+      },
+    }),
+    (c) =>
+      c.datos.costo_flete_usd === 2_690 &&
+      c.datos.costo_flete_local === 800 &&
+      c.datos.gastos_puerto === 350 &&
+      c.datos.costo_total_usd === 3_840 &&
+      c.datos.valor_cif_usd === 0 &&
+      c.datos.impuesto_19_cif_usd === 0,
+    {
+      statusEsperado: 201,
+      mostrar: (c) => `total=${c.datos.costo_total_usd} USD (flete + local + puerto), CIF=${c.datos.valor_cif_usd}`,
+    },
+  );
+
+  // En importacion: total = flete + FOB + flete local + gastos de puerto, y el
+  // CIF incluye tambien los costos locales.
+  await comprobar(
+    'En importacion el total suma flete, FOB, flete local y gastos de puerto',
+    pedir('/cotizaciones/calcular', {
+      metodo: 'POST',
+      token: tokenAnalista,
+      cuerpo: {
+        peso_kg: 18_000,
+        puerto_origen_id: SAI,
+        puerto_destino_id: PECLL,
+        dias_contingencia: 0,
+        guardar: false,
+        valor_mercaderia_usd: 54_000,
+        costo_flete_local: 800,
+        gastos_puerto: 350,
+      },
+    }),
+    (c) =>
+      c.datos.costo_flete_usd === 900 &&
+      c.datos.costo_flete_local === 800 &&
+      c.datos.gastos_puerto === 350 &&
+      c.datos.seguro_usd === 540 &&
+      c.datos.valor_cif_usd === 56_590 &&
+      c.datos.costo_total_usd === 56_050,
+    {
+      statusEsperado: 201,
+      mostrar: (c) => `CIF=${c.datos.valor_cif_usd} | total=${c.datos.costo_total_usd}`,
+    },
+  );
+
+  await comprobar(
+    'Sin costos opcionales informed valen cero',
+    pedir('/cotizaciones/calcular', {
+      metodo: 'POST',
+      token: tokenAnalista,
+      cuerpo: {
+        peso_kg: 18_000,
+        puerto_origen_id: SAI,
+        puerto_destino_id: PECLL,
+        dias_contingencia: 0,
+        guardar: false,
+      },
+    }),
+    (c) =>
+      c.datos.costo_flete_local === 0 &&
+      c.datos.gastos_puerto === 0 &&
+      c.datos.costo_total_usd === 900,
+    { statusEsperado: 201, mostrar: (c) => `total=${c.datos.costo_total_usd} USD` },
+  );
+
+  await comprobar(
+    'Flete local en cero es valido (no es un dato faltante)',
+    pedir('/cotizaciones/calcular', {
+      metodo: 'POST',
+      token: tokenAnalista,
+      cuerpo: {
+        peso_kg: 18_000,
+        puerto_origen_id: SAI,
+        puerto_destino_id: PECLL,
+        dias_contingencia: 0,
+        guardar: false,
+        costo_flete_local: 0,
+        gastos_puerto: 0,
+      },
+    }),
+    (c) => c.datos.costo_total_usd === 900,
+    { statusEsperado: 201 },
+  );
+
+  await comprobar(
+    'Flete local negativo -> 400',
+    pedir('/cotizaciones/calcular', {
+      metodo: 'POST',
+      token: tokenAnalista,
+      cuerpo: {
+        peso_kg: 18_000,
+        puerto_origen_id: SAI,
+        puerto_destino_id: PECLL,
+        dias_contingencia: 0,
+        guardar: false,
+        costo_flete_local: -100,
+      },
+    }),
+    (c) => c.error.codigo === 'VALIDACION_FALLIDA',
+    { statusEsperado: 400 },
+  );
+
+  await comprobar(
+    'Gastos en puerto no numericos -> 400',
+    pedir('/cotizaciones/calcular', {
+      metodo: 'POST',
+      token: tokenAnalista,
+      cuerpo: {
+        peso_kg: 18_000,
+        puerto_origen_id: SAI,
+        puerto_destino_id: PECLL,
+        dias_contingencia: 0,
+        guardar: false,
+        gastos_puerto: 'mucho',
+      },
+    }),
+    (c) => c.error.codigo === 'VALIDACION_FALLIDA',
+    { statusEsperado: 400 },
+  );
+
+  await comprobar(
+    'Tipo de operacion invalido -> 400',
+    pedir('/cotizaciones/calcular', {
+      metodo: 'POST',
+      token: tokenAnalista,
+      cuerpo: {
+        peso_kg: 18_000,
+        puerto_origen_id: SAI,
+        puerto_destino_id: PECLL,
+        dias_contingencia: 0,
+        guardar: false,
+        tipo_operacion: 'TRANSITO',
+      },
+    }),
+    (c) => c.error.codigo === 'VALIDACION_FALLIDA',
+    { statusEsperado: 400 },
+  );
+
   await comprobar(
     'Automatico sin tarifas para la ruta -> 409',
     pedir('/cotizaciones/calcular', {
@@ -1119,7 +1355,11 @@ async function main() {
   await comprobar(
     'GET /historial?busqueda=Shanghai filtra por nombre de puerto',
     pedir('/cotizaciones/historial?busqueda=Shanghai&porPagina=50', { token: tokenAdmin }),
-    (c) => c.datos.every((x) => x.puerto_origen.includes('Shanghai')),
+    (c) =>
+      c.datos.length > 0 &&
+      c.datos.every(
+        (x) => x.puerto_origen.includes('Shanghai') || x.puerto_destino.includes('Shanghai'),
+      ),
     { mostrar: (c) => `${c.datos.length} coincidencias` },
   );
 
@@ -1180,6 +1420,77 @@ async function main() {
   );
   console.log(
     `          admin: USD ${resumenAdmin.datos.facturacion_total_usd} | analista: USD ${resumenAnalista.datos.facturacion_total_usd}`,
+  );
+
+  // ---------------- Referencia correlativa y filtros ----------------
+  // Se registra una cotizacion de importacion y otra de exportacion para
+  // comprobar la busqueda por referencia y el filtro por operacion.
+  const registrarCotizacion = async (cuerpo) => {
+    const respuesta = await fetch(`${BASE}/cotizaciones/calcular`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenAdmin}` },
+      body: JSON.stringify(cuerpo),
+    });
+    return respuesta.json();
+  };
+
+  const refImportacion = await registrarCotizacion({
+    peso_kg: 18_000,
+    puerto_origen_id: SAI,
+    puerto_destino_id: PECLL,
+    dias_contingencia: 0,
+    guardar: true,
+    tipo_operacion: 'IMPORTACION',
+  });
+
+  const refExportacion = await registrarCotizacion({
+    peso_kg: 18_000,
+    puerto_origen_id: SAI,
+    puerto_destino_id: SHA,
+    dias_contingencia: 0,
+    guardar: true,
+    tipo_operacion: 'EXPORTACION',
+  });
+
+  const idReferencia = refImportacion?.datos?.cotizacion_id;
+  const idExportacion = refExportacion?.datos?.cotizacion_id;
+
+  for (const [descripcion, termino] of [
+    ['por numero', String(idReferencia)],
+    ['por numero con #', `#${idReferencia}`],
+    ['por referencia COT-', `COT-${String(idReferencia).padStart(4, '0')}`],
+  ]) {
+    await comprobar(
+      `La busqueda del historial encuentra la cotizacion ${descripcion}`,
+      pedir(`/cotizaciones/historial?busqueda=${encodeURIComponent(termino)}`, { token: tokenAdmin }),
+      (c) => c.paginacion.total === 1 && c.datos[0]?.id === idReferencia,
+      { mostrar: (c) => `${c.paginacion.total} resultado(s) para "${termino}"` },
+    );
+  }
+
+  await comprobar(
+    'El historial filtra por tipo de operacion',
+    pedir('/cotizaciones/historial?tipo_operacion=EXPORTACION&porPagina=100', { token: tokenAdmin }),
+    (c) =>
+      c.datos.length > 0 &&
+      c.datos.every((x) => x.tipo_operacion === 'EXPORTACION') &&
+      c.datos.some((x) => x.id === idExportacion),
+    {
+      mostrar: (c) => `${c.datos.length} de ${c.paginacion.total} son de exportacion`,
+    },
+  );
+
+  // El filtro por puerto del historial estaba muerto: el controlador mandaba
+  // las claves en snake_case y el modelo las leia en camelCase, asi que se
+  // ignoraba en silencio. Ahora se comprueba que filtra de verdad.
+  await comprobar(
+    'El historial filtra por puerto de origen',
+    pedir(`/cotizaciones/historial?puerto_origen_id=${SAI}&porPagina=100`, { token: tokenAdmin }),
+    (c) =>
+      c.paginacion.total > 0 &&
+      c.datos.length > 0 &&
+      c.datos.every((x) => x.puerto_origen_id === SAI),
+    { mostrar: (c) => `${c.datos.length} filas, todas con origen ${SAI}` },
   );
 
   // ---------------- 8. DELETE por ADMIN ----------------
@@ -1331,6 +1642,43 @@ async function main() {
         return `CLSAI->PECLL 20 pies: ${tarifa?.capacidad_max_tn} tn`;
       },
     },
+  );
+
+  // La planilla admite la columna `tipo_operacion`: una ruta puede tener
+  // precio de importacion y de exportacion, y la clave unica incluye la
+  // operacion.
+  const formDataOperacion = new FormData();
+  formDataOperacion.append(
+    'archivo',
+    new Blob(
+      [
+        'puerto_origen,puerto_destino,tipo_contenedor,tipo_operacion,precio_usd,dias_viaje_base,capacidad_max_tn\n' +
+          'CLSAV,CNTAO,40HC,EXPORTACION,2800,34,25\n' +
+          'CLVAP,CNSHA,40HC,TRANSITO,2800,34,25',
+      ],
+      { type: 'text/csv' },
+    ),
+    'tarifas_operacion.csv',
+  );
+
+  await comprobar(
+    'POST /tarifas/upload separa por tipo_operacion y omite una operacion invalida',
+    pedir('/tarifas/upload', { metodo: 'POST', token: tokenAdmin, cuerpo: formDataOperacion }),
+    (c) => c.datos.omitidas === 1 && c.datos.insertadas + c.datos.actualizadas === 1,
+    {
+      statusEsperado: 201,
+      mostrar: (c) => `${c.datos.insertadas} nuevas, ${c.datos.actualizadas} actualizadas, ${c.datos.omitidas} omitidas`,
+    },
+  );
+
+  await comprobar(
+    'GET /tarifas?tipo_operacion=EXPORTACION lista solo las de exportacion',
+    pedir('/tarifas?tipo_operacion=EXPORTACION', { token: tokenAdmin }),
+    (c) =>
+      c.datos.length > 0 &&
+      c.datos.every((t) => t.tipo_operacion === 'EXPORTACION') &&
+      c.datos.some((t) => t.origen_codigo === 'CLSAV' && t.destino_codigo === 'CNTAO'),
+    { mostrar: (c) => `${c.datos.length} tarifas de exportacion` },
   );
 
   const formDataMismoPuerto = new FormData();

@@ -57,9 +57,13 @@ CREATE TABLE IF NOT EXISTS puertos (
 CREATE INDEX IF NOT EXISTS idx_puertos_region ON puertos (region);
 
 -- ------------------------------------------------------------------
--- tarifas_flete: precio por ruta y tipo de contenedor.
+-- tarifas_flete: precio por ruta, tipo de contenedor y tipo de operacion.
 --   capacidad_max_tn proviene de la DATA, no de un numero magico en el
 --   codigo: por eso el limite de 25 tn es auditable y configurable.
+--
+--   tipo_operacion separa IMPORTACION de EXPORTACION: la misma ruta en
+--   sentido inverso tiene otro precio, asi que la clave unica incluye la
+--   operacion y no solo origen, destino y tipo de contenedor.
 -- ------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS tarifas_flete (
   id                  SERIAL PRIMARY KEY,
@@ -67,11 +71,14 @@ CREATE TABLE IF NOT EXISTS tarifas_flete (
   puerto_destino_id   INTEGER      NOT NULL REFERENCES puertos (id) ON DELETE CASCADE,
   tipo_contenedor     VARCHAR(8)   NOT NULL DEFAULT '40HC'
                       CHECK (tipo_contenedor IN ('20', '40', '40HC', '40RF')),
+  tipo_operacion      VARCHAR(12)  NOT NULL DEFAULT 'IMPORTACION'
+                      CHECK (tipo_operacion IN ('IMPORTACION', 'EXPORTACION')),
   precio_usd          NUMERIC(12,2) NOT NULL CHECK (precio_usd > 0),
   dias_viaje_base     INTEGER      NOT NULL CHECK (dias_viaje_base > 0),
   capacidad_max_tn    NUMERIC(6,2)  NOT NULL DEFAULT 25 CHECK (capacidad_max_tn > 0),
   actualizado_en      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-  UNIQUE (puerto_origen_id, puerto_destino_id, tipo_contenedor)
+  CONSTRAINT tarifas_flete_unica
+    UNIQUE (puerto_origen_id, puerto_destino_id, tipo_contenedor, tipo_operacion)
 );
 
 CREATE INDEX IF NOT EXISTS idx_tarifas_ruta
@@ -97,11 +104,19 @@ CREATE TABLE IF NOT EXISTS cotizaciones_log (
   tipo_contenedor          VARCHAR(8)   NOT NULL DEFAULT '40HC',
   dias_viaje_base          INTEGER      NOT NULL,
 
+  -- Tipo de operacion comercial
+  tipo_operacion           VARCHAR(12)  NOT NULL DEFAULT 'IMPORTACION'
+                           CHECK (tipo_operacion IN ('IMPORTACION', 'EXPORTACION')),
+
   -- Factores del calculo
   valor_mercaderia_usd     NUMERIC(14,2) CHECK (valor_mercaderia_usd IS NULL OR valor_mercaderia_usd > 0),
   capacidad_max_tn         NUMERIC(6,2)  NOT NULL,
   precio_contenedor_usd    NUMERIC(12,2) NOT NULL,
   dias_contingencia        INTEGER      NOT NULL DEFAULT 0 CHECK (dias_contingencia >= 0),
+
+  -- Costos opcionales informados por el usuario (0 si no se informan)
+  costo_flete_local        NUMERIC(14,2) NOT NULL DEFAULT 0 CHECK (costo_flete_local >= 0),
+  gastos_puerto            NUMERIC(14,2) NOT NULL DEFAULT 0 CHECK (gastos_puerto >= 0),
 
   -- Resultados
   costo_flete_usd          NUMERIC(14,2) NOT NULL,
@@ -159,3 +174,91 @@ ALTER TABLE cotizaciones_log DROP CONSTRAINT IF EXISTS cotizaciones_log_valor_me
 ALTER TABLE cotizaciones_log
   ADD CONSTRAINT cotizaciones_log_valor_mercaderia_usd_check
   CHECK (valor_mercaderia_usd IS NULL OR valor_mercaderia_usd > 0);
+
+-- ------------------------------------------------------------------
+-- Migracion idempotente: separacion entre IMPORTACION y EXPORTACION y
+-- costos opcionales (flete local y gastos en puerto).
+--
+-- PostgreSQL no tiene `ADD COLUMN IF NOT EXISTS`, y este archivo se
+-- ejecuta COMPLETO en cada arranque (config/db.js llama a
+-- inicializarEsquema() antes de listen). Por eso cada columna se agrega
+-- dentro de un bloque DO que consulta information_schema: si la columna
+-- ya existe, el ALTER no se ejecuta y el arranque siguiente tampoco
+-- falla.
+--
+-- El DEFAULT hace el trabajo de la migracion de datos: las cotizaciones y
+-- las tarifas que ya existen quedan como IMPORTACION sin ningun UPDATE.
+-- ------------------------------------------------------------------
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name = 'cotizaciones_log' AND column_name = 'tipo_operacion'
+  ) THEN
+    ALTER TABLE cotizaciones_log
+      ADD COLUMN tipo_operacion VARCHAR(12) NOT NULL DEFAULT 'IMPORTACION'
+      CHECK (tipo_operacion IN ('IMPORTACION', 'EXPORTACION'));
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name = 'cotizaciones_log' AND column_name = 'costo_flete_local'
+  ) THEN
+    ALTER TABLE cotizaciones_log
+      ADD COLUMN costo_flete_local NUMERIC(14,2) NOT NULL DEFAULT 0
+      CHECK (costo_flete_local >= 0);
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name = 'cotizaciones_log' AND column_name = 'gastos_puerto'
+  ) THEN
+    ALTER TABLE cotizaciones_log
+      ADD COLUMN gastos_puerto NUMERIC(14,2) NOT NULL DEFAULT 0
+      CHECK (gastos_puerto >= 0);
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name = 'tarifas_flete' AND column_name = 'tipo_operacion'
+  ) THEN
+    ALTER TABLE tarifas_flete
+      ADD COLUMN tipo_operacion VARCHAR(12) NOT NULL DEFAULT 'IMPORTACION'
+      CHECK (tipo_operacion IN ('IMPORTACION', 'EXPORTACION'));
+  END IF;
+END $$;
+
+-- ------------------------------------------------------------------
+-- La clave unica de las tarifas pasa a incluir la operacion: la misma
+-- ruta puede tener precio de importacion y de exportacion.
+--
+-- NO se usa `DROP CONSTRAINT IF EXISTS <nombre>` porque PostgreSQL
+-- genera ese nombre a partir de las columnas y lo TRUNCA a 63
+-- caracteres: el nombre real en la base no es el que se espera. Por eso
+-- se busca en el catalogo cualquier UNIQUE de la tabla que mention las
+-- columnas de la clave vieja y que NO mencione tipo_operacion, y se
+-- elimina por el nombre que la base realmente tiene.
+-- ------------------------------------------------------------------
+DO $$
+DECLARE
+  constraint_vieja TEXT;
+BEGIN
+  SELECT conname INTO constraint_vieja
+  FROM pg_constraint
+  WHERE conrelid = 'tarifas_flete'::regclass
+    AND contype = 'u'
+    AND pg_get_constraintdef(oid) LIKE '%puerto_origen_id%'
+    AND pg_get_constraintdef(oid) LIKE '%tipo_contenedor%'
+    AND pg_get_constraintdef(oid) NOT LIKE '%tipo_operacion%'
+  LIMIT 1;
+
+  IF constraint_vieja IS NOT NULL THEN
+    EXECUTE format('ALTER TABLE tarifas_flete DROP CONSTRAINT %I', constraint_vieja);
+  END IF;
+END $$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS tarifas_flete_unica
+  ON tarifas_flete (puerto_origen_id, puerto_destino_id, tipo_contenedor, tipo_operacion);
+
+CREATE INDEX IF NOT EXISTS idx_cotizaciones_tipo_operacion
+  ON cotizaciones_log (tipo_operacion);

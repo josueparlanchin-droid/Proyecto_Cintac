@@ -53,7 +53,16 @@ export async function calcular(req, res) {
  * Analista no pueda "saltarse" la regla pidiendo otro id.
  */
 export async function historial(req, res) {
-  const { pagina, porPagina, puerto_origen_id, puerto_destino_id, busqueda, desde, hasta } = req.query;
+  const {
+    pagina,
+    porPagina,
+    puerto_origen_id,
+    puerto_destino_id,
+    busqueda,
+    tipo_operacion,
+    desde,
+    hasta,
+  } = req.query;
 
   if (req.usuario.rol !== 'ADMIN_COMEX') {
     req.query.usuarioId = req.usuario.id;
@@ -62,9 +71,12 @@ export async function historial(req, res) {
   const resultado = await cotizacionModel.listar({
     pagina,
     porPagina,
-    puerto_origen_id: puerto_origen_id ?? null,
-    puerto_destino_id: puerto_destino_id ?? null,
+    // El modelo lee las claves en camelCase: antes se mandaban en
+    // snake_case y el filtro por puerto se ignoraba en silencio.
+    puertoOrigenId: puerto_origen_id ?? null,
+    puertoDestinoId: puerto_destino_id ?? null,
     busqueda: busqueda ?? null,
+    tipoOperacion: tipo_operacion ?? null,
     desde: desde ?? null,
     hasta: hasta ?? null,
     usuarioId: req.query.usuarioId ?? null,
@@ -74,7 +86,7 @@ export async function historial(req, res) {
     exito: true,
     datos: resultado.datos,
     paginacion: resultado.paginacion,
-    filtros: { puerto_origen_id, puerto_destino_id, busqueda, desde, hasta },
+    filtros: { puerto_origen_id, puerto_destino_id, busqueda, tipo_operacion, desde, hasta },
   });
 }
 
@@ -87,10 +99,14 @@ export async function historial(req, res) {
  * la organizacion. Aceptar el id desde el cliente permitiria a un Analista
  * pedir las metricas de otro, asi que el filtro se inyecta aqui y no se
  * acepta desde la peticion.
+ *
+ * El tipo de operacion SI se acepta desde el cliente: es una dimension de
+ * negocio, no un permiso.
  */
 export async function resumen(req, res) {
   const usuarioId = req.usuario.rol === 'ADMIN_COMEX' ? null : req.usuario.id;
-  const metricas = await cotizacionModel.resumen(usuarioId);
+  const tipoOperacion = req.query.tipo_operacion ?? null;
+  const metricas = await cotizacionModel.resumen(usuarioId, tipoOperacion);
 
   res.json({
     exito: true,

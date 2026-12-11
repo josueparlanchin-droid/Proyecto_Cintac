@@ -12,13 +12,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/client';
 import { Alerta, Cargador, Insignia } from '../components/Comunes';
-import { formatearUSD, formatearEntero, claseRegion, REGIONES } from '../utils/formato';
+import {
+  formatearUSD,
+  formatearEntero,
+  claseRegion,
+  claseOperacion,
+  ETIQUETA_OPERACION,
+  REGIONES,
+} from '../utils/formato';
 
 export default function Tarifas() {
   const entradaArchivo = useRef(null);
 
   const [tarifas, setTarifas] = useState([]);
   const [cargando, setCargando] = useState(true);
+
+  /** Filtro de operacion comercial: todas, importacion o exportacion. */
+  const [filtroOperacion, setFiltroOperacion] = useState('');
 
   /**
    * Filas agrupadas por region de origen.
@@ -34,13 +44,23 @@ export default function Tarifas() {
     for (const region of Object.keys(REGIONES)) porRegion[region] = [];
 
     for (const tarifa of tarifas) {
+      // El filtro de operacion se aplica antes de agrupar: una tarifa de
+      // exportacion no se mezcla con las de importacion en la misma region.
+      if (filtroOperacion && tarifa.tipo_operacion !== filtroOperacion) continue;
+
       // `??=` agrupa tambien las regiones que el backend no contempla.
       (porRegion[tarifa.origen_region] ??= []).push(tarifa);
     }
 
     // Se descartan los grupos vacios para no pintar encabezados sin filas.
     return Object.entries(porRegion).filter(([, lista]) => lista.length > 0);
-  }, [tarifas]);
+  }, [tarifas, filtroOperacion]);
+
+  /** Cantidad de tarifas que pasan el filtro de operacion. */
+  const tarifasVisibles = useMemo(
+    () => (filtroOperacion ? tarifas.filter((t) => t.tipo_operacion === filtroOperacion) : tarifas),
+    [tarifas, filtroOperacion],
+  );
 
   const [subiendo, setSubiendo] = useState(false);
   const [resultado, setResultado] = useState(null);
@@ -163,7 +183,8 @@ export default function Tarifas() {
                 <p className="campo__ayuda">
                   Columnas obligatorias: <strong>puerto_origen</strong>, <strong>puerto_destino</strong> y{' '}
                   <strong>precio_usd</strong>. Opcionales: <strong>tipo_contenedor</strong>,{' '}
-                  <strong>dias_viaje_base</strong> y <strong>capacidad_max_tn</strong>.
+                  <strong>tipo_operacion</strong>, <strong>dias_viaje_base</strong> y{' '}
+                  <strong>capacidad_max_tn</strong>.
                 </p>
               </div>
 
@@ -192,16 +213,19 @@ export default function Tarifas() {
                   lineHeight: '1.6',
                 }}
               >
-{`puerto_origen,puerto_destino,tipo_contenedor,precio_usd,dias_viaje_base,capacidad_max_tn
-CNSHA,CLVAP,40HC,2450,32,25
-CLSAI,PECLL,20,900,5,23
-CLVAP,PECLL,40,970,5,25`}
+{`puerto_origen,puerto_destino,tipo_contenedor,tipo_operacion,precio_usd,dias_viaje_base,capacidad_max_tn
+CNSHA,CLVAP,40HC,IMPORTACION,2450,32,25
+CLSAI,PECLL,20,IMPORTACION,900,5,23
+CLVAP,PECLL,40,IMPORTACION,970,5,25
+CLSAI,CNSHA,40HC,EXPORTACION,2690,33,25`}
               </pre>
 
               <p className="campo__ayuda" style={{ marginTop: 'var(--esp-2)' }}>
                 Los puertos pueden escribirse por nombre o por codigo UN/LOCODE (CNSHA, CLVAP...).
                 El tipo debe ser 20, 40, 40HC o 40RF; sin capacidad se usan 23 tn para 20 pies
-                y 25 tn para 40 pies. Si una ruta ya existe, su precio se actualiza en lugar de duplicarse.
+                y 25 tn para 40 pies. La operacion es IMPORTACION o EXPORTACION; si la columna
+                no viene, la ruta se importa como importacion. Si una ruta ya existe, su precio
+                se actualiza en lugar de duplicarse.
               </p>
             </div>
           </div>
@@ -211,7 +235,22 @@ CLVAP,PECLL,40,970,5,25`}
         <section className="tarjeta">
           <div className="tarjeta__encabezado">
             <h2 className="tarjeta__titulo">Rutas tarifadas</h2>
-            <span className="insignia insignia--neutro">{formatearEntero(tarifas.length)} rutas</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--esp-3)' }}>
+              <select
+                id="filtro-operacion"
+                className="control"
+                style={{ width: 'auto', height: '34px', fontSize: 'var(--texto-xs)' }}
+                value={filtroOperacion}
+                onChange={(e) => setFiltroOperacion(e.target.value)}
+              >
+                <option value="">Todas las operaciones</option>
+                <option value="IMPORTACION">Importacion</option>
+                <option value="EXPORTACION">Exportacion</option>
+              </select>
+              <span className="insignia insignia--neutro">
+                {formatearEntero(tarifasVisibles.length)} rutas
+              </span>
+            </div>
           </div>
 
           {cargando ? (
@@ -223,6 +262,7 @@ CLVAP,PECLL,40,970,5,25`}
                   <tr>
                     <th>Origen</th>
                     <th>Destino</th>
+                    <th>Operacion</th>
                     <th>Tipo</th>
                     <th className="tabla__numero">Precio (USD)</th>
                     <th className="tabla__numero">Dias</th>
@@ -250,6 +290,12 @@ CLVAP,PECLL,40,970,5,25`}
                           <div style={{ fontSize: 'var(--texto-xs)', color: 'var(--gris-claro)' }}>
                             {t.destino_nombre}
                           </div>
+                        </td>
+
+                        <td>
+                          <Insignia variante={claseOperacion(t.tipo_operacion)}>
+                            {ETIQUETA_OPERACION[t.tipo_operacion] ?? 'Importacion'}
+                          </Insignia>
                         </td>
 
                         <td>{t.tipo_contenedor}</td>

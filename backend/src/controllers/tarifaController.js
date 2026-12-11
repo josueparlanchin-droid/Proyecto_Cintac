@@ -22,13 +22,14 @@ import { REGIONES } from '../utils/constantes.js';
  * proceso de importacion.
  */
 const EJEMPLOS_PLANTILLA = [
-  ['CNSHA', 'CLSAI', '40HC', '2520', '33', '25'],
-  ['CNSHA', 'CLVAP', '40HC', '2450', '32', '25'],
-  ['CNNGB', 'CLSAI', '40HC', '2460', '32', '25'],
-  ['DEHAM', 'CLSAV', '40HC', '2050', '27', '25'],
-  ['NLRTM', 'CLVAP', '40HC', '1890', '24', '25'],
-  ['CLSAI', 'PECLL', '20', '900', '5', '23'],
-  ['CLVAP', 'PECLL', '40', '970', '5', '25'],
+  ['CNSHA', 'CLSAI', '40HC', 'IMPORTACION', '2520', '33', '25'],
+  ['CNSHA', 'CLVAP', '40HC', 'IMPORTACION', '2450', '32', '25'],
+  ['CNNGB', 'CLSAI', '40HC', 'IMPORTACION', '2460', '32', '25'],
+  ['DEHAM', 'CLSAV', '40HC', 'IMPORTACION', '2050', '27', '25'],
+  ['NLRTM', 'CLVAP', '40HC', 'IMPORTACION', '1890', '24', '25'],
+  ['CLSAI', 'PECLL', '20', 'IMPORTACION', '900', '5', '23'],
+  ['CLVAP', 'PECLL', '40', 'IMPORTACION', '970', '5', '25'],
+  ['CLSAI', 'CNSHA', '40HC', 'EXPORTACION', '2690', '33', '25'],
 ];
 
 /**
@@ -36,9 +37,13 @@ const EJEMPLOS_PLANTILLA = [
  *
  * Devuelve la lista plana (la que consume la tabla) y ademas un conteo por
  * region de origen, para que la UI pueda filtrar sin recorrer el arreglo.
+ *
+ * `?tipo_operacion=IMPORTACION|EXPORTACION` acota el listado a una sola
+ * operacion comercial.
  */
 export async function listar(req, res) {
-  const tarifas = await tarifaService.listarTarifas();
+  const tipoOperacion = req.query.tipo_operacion ?? null;
+  const tarifas = await tarifaService.listarTarifas(tipoOperacion);
 
   const porRegion = {};
   for (const region of Object.keys(REGIONES)) porRegion[region] = 0;
@@ -64,7 +69,8 @@ export async function listar(req, res) {
  * archivo.
  */
 export function plantilla(req, res) {
-  const encabezados = 'puerto_origen,puerto_destino,tipo_contenedor,precio_usd,dias_viaje_base,capacidad_max_tn';
+  const encabezados =
+    'puerto_origen,puerto_destino,tipo_contenedor,tipo_operacion,precio_usd,dias_viaje_base,capacidad_max_tn';
   const cuerpo = EJEMPLOS_PLANTILLA.map((fila) => fila.join(',')).join('\n');
   const csv = `${encabezados}\n${cuerpo}\n`;
 

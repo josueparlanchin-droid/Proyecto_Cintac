@@ -11,6 +11,7 @@
 
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { formatearReferencia } from './formato';
 
 /** Paleta corporativa, replicada en el PDF. */
 const COLOR = {
@@ -125,6 +126,8 @@ export function generarInformePDF(r, usuario) {
     valor_mercaderia_usd: valorMercaderia,
     precio_contenedor_usd: precioContenedor,
     costo_flete_usd: costoFlete,
+    costo_flete_local: costoFleteLocal,
+    gastos_puerto: gastosPuerto,
     seguro_usd: seguro,
     valor_cif_usd: valorCif,
     impuesto_19_cif_usd: impuesto,
@@ -136,6 +139,7 @@ export function generarInformePDF(r, usuario) {
     cotizacion_id: cotizacionId,
     fecha_creacion: fechaCreacion,
     capacidad_max_tn: capacidadMaxTn,
+    tipo_operacion: tipoOperacion,
     parametros,
   } = r;
 
@@ -143,6 +147,11 @@ export function generarInformePDF(r, usuario) {
   const limiteTn =
     capacidadMaxTn ?? parametros?.limite_toneladas_por_contenedor ?? 25;
   const tieneValorCarga = valorMercaderia !== null && valorMercaderia !== undefined;
+
+  // En una exportacion el valor de la mercaderia es informativo y no hay
+  // CIF, seguro ni impuesto de importacion.
+  const esImportacion = tipoOperacion !== 'EXPORTACION';
+  const referencia = formatearReferencia(cotizacionId);
 
   let y = membrete(doc, 18);
 
@@ -152,7 +161,7 @@ export function generarInformePDF(r, usuario) {
   doc.setTextColor(...COLOR.grisOscuro);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(15);
-  doc.text('INFORME DE COTIZACION DE IMPORTACION', MARGEN, y);
+  doc.text(`INFORME DE COTIZACION DE ${esImportacion ? 'IMPORTACION' : 'EXPORTACION'}`, MARGEN, y);
 
   y += 5;
 
@@ -160,7 +169,9 @@ export function generarInformePDF(r, usuario) {
   doc.setFontSize(8.5);
   doc.setTextColor(...COLOR.grisClaro);
   doc.text(
-    `Simulacion de flete maritimo y valor de la carga (impuesto 19% CIF informativo)`,
+    esImportacion
+      ? 'Simulacion de flete maritimo y valor de la carga (impuesto 19% CIF informativo)'
+      : 'Simulacion de flete maritimo de exportacion (el valor de la carga es informativo)',
     MARGEN,
     y,
   );
@@ -179,7 +190,7 @@ export function generarInformePDF(r, usuario) {
   if (cotizacionId) {
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(...COLOR.terracota);
-    doc.text(`Cotizacion N.${cotizacionId}`, 210 - MARGEN, y, { align: 'right' });
+    doc.text(`Cotizacion ${referencia}`, 210 - MARGEN, y, { align: 'right' });
   }
 
   y += 8;
@@ -214,7 +225,12 @@ export function generarInformePDF(r, usuario) {
         'Puerto de destino',
         `${destino.nombre}, ${destino.pais}`,
       ],
-      ['Codigo de puerto', `${origen.codigo} / ${destino.codigo}`, 'Ruta', 'Trasoceanico'],
+      [
+        'Codigo de puerto',
+        `${origen.codigo} / ${destino.codigo}`,
+        'Tipo de operacion',
+        esImportacion ? 'Importacion' : 'Exportacion',
+      ],
       ['Peso declarado', `${num(pesoKg, 3)} kg`, 'Peso en toneladas', `${num(toneladas, 3)} tn`],
       ['Tipo de contenedor', tipoContenedor, 'Capacidad por contenedor', `${limiteTn} tn`],
       ['Contenedores requeridos', `${contenedores}`, 'Ocupacion ultimo', `${num(ocupacion, 1)} %`],
@@ -262,8 +278,12 @@ export function generarInformePDF(r, usuario) {
     headStyles: { fillColor: COLOR.grisOscuro, textColor: COLOR.blanco, fontStyle: 'bold', fontSize: 8 },
     body: [
       [
-        'Valor de la mercaderia (FOB)',
-        tieneValorCarga ? 'Valor declarado sin flete' : 'No informado',
+        esImportacion ? 'Valor de la mercaderia (FOB)' : 'Valor de la mercaderia exportada (FOB)',
+        tieneValorCarga
+          ? esImportacion
+            ? 'Valor declarado sin flete'
+            : 'Valor de la carga exportada (informativo)'
+          : 'No informado',
         montoOpcional(valorMercaderia),
       ],
       [
@@ -272,27 +292,48 @@ export function generarInformePDF(r, usuario) {
         num(costoFlete, 2),
       ],
       [
-        'Seguro de carga',
-        tieneValorCarga ? '1,0% sobre valor de la mercaderia' : 'No aplica sin valor de carga',
-        num(seguro, 2),
+        'Flete local (opcional)',
+        'Traslado inland hasta el puerto',
+        num(costoFleteLocal, 2),
       ],
       [
-        { content: 'VALOR CIF', styles: { fontStyle: 'bold' } },
+        'Gastos en puerto (opcional)',
+        'Handling y gastos portuarios',
+        num(gastosPuerto, 2),
+      ],
+      ...(esImportacion
+        ? [
+            [
+              'Seguro de carga',
+              tieneValorCarga ? '1,0% sobre valor de la mercaderia' : 'No aplica sin valor de carga',
+              num(seguro, 2),
+            ],
+            [
+              { content: 'VALOR CIF', styles: { fontStyle: 'bold' } },
+              {
+                content: tieneValorCarga
+                  ? 'Mercaderia + flete + costos locales + seguro'
+                  : 'No aplica sin valor de carga',
+                styles: { fontStyle: 'italic' },
+              },
+              { content: num(valorCif, 2), styles: { fontStyle: 'bold' } },
+            ],
+            [
+              'Impuesto ad valorem 19%',
+              tieneValorCarga ? '19% sobre el valor CIF (informativo)' : 'No aplica sin valor de carga',
+              num(impuesto, 2),
+            ],
+          ]
+        : []),
+      [
         {
-          content: tieneValorCarga ? 'Mercaderia + flete + seguro' : 'No aplica sin valor de carga',
-          styles: { fontStyle: 'italic' },
+          content: esImportacion ? 'COSTO TOTAL DE LA IMPORTACION' : 'COSTO TOTAL DE LA EXPORTACION',
+          styles: { fontStyle: 'bold', textColor: COLOR.terracota },
         },
-        { content: num(valorCif, 2), styles: { fontStyle: 'bold' } },
-      ],
-      [
-        'Impuesto ad valorem 19%',
-        tieneValorCarga ? '19% sobre el valor CIF (informativo)' : 'No aplica sin valor de carga',
-        num(impuesto, 2),
-      ],
-      [
-        { content: 'COSTO TOTAL DE LA IMPORTACION', styles: { fontStyle: 'bold', textColor: COLOR.terracota } },
         {
-          content: tieneValorCarga ? 'Flete + valor de la carga' : 'Solo flete',
+          content: esImportacion
+            ? 'Flete + valor de la carga + costos locales'
+            : 'Flete + costos locales (el FOB es informativo)',
           styles: { fontStyle: 'italic' },
         },
         {
@@ -318,19 +359,29 @@ export function generarInformePDF(r, usuario) {
     `toneladas      = ${num(pesoKg, 3)} kg / 1000 = ${num(toneladas, 3)} tn`,
     `contenedores   = ceil(${num(toneladas, 3)} / ${limiteTn}) = ${contenedores}`,
     `flete          = ${contenedores} x ${num(precioContenedor, 2)} = ${num(costoFlete, 2)} USD`,
-    ...(tieneValorCarga
-      ? [
-          `seguro         = ${num(valorMercaderia, 2)} x 1,00% = ${num(seguro, 2)} USD`,
-          `CIF            = ${num(valorMercaderia, 2)} + ${num(costoFlete, 2)} + ${num(seguro, 2)} = ${num(valorCif, 2)} USD`,
-          `impuesto 19%   = ${num(valorCif, 2)} x 19% = ${num(impuesto, 2)} USD (informativo)`,
-          `costo total    = ${num(costoFlete, 2)} + ${num(valorMercaderia, 2)} = ${num(costoTotal, 2)} USD`,
-        ]
+    `flete local    = ${num(costoFleteLocal, 2)} USD`,
+    `gastos puerto  = ${num(gastosPuerto, 2)} USD`,
+    ...(esImportacion
+      ? tieneValorCarga
+        ? [
+            `seguro         = ${num(valorMercaderia, 2)} x 1,00% = ${num(seguro, 2)} USD`,
+            `CIF            = ${num(valorMercaderia, 2)} + ${num(costoFlete, 2)} + ${num(costoFleteLocal, 2)} + ${num(gastosPuerto, 2)} + ${num(seguro, 2)} = ${num(valorCif, 2)} USD`,
+            `impuesto 19%   = ${num(valorCif, 2)} x 19% = ${num(impuesto, 2)} USD (informativo)`,
+            `costo total    = ${num(costoFlete, 2)} + ${num(valorMercaderia, 2)} + ${num(costoFleteLocal, 2)} + ${num(gastosPuerto, 2)} = ${num(costoTotal, 2)} USD`,
+          ]
+        : [
+            'valor carga    = no informado',
+            'seguro         = 0 (sin valor de carga)',
+            'CIF            = no aplica',
+            'impuesto 19%   = 0 (sin valor de carga)',
+            `costo total    = ${num(costoFlete, 2)} + 0 + ${num(costoFleteLocal, 2)} + ${num(gastosPuerto, 2)} = ${num(costoTotal, 2)} USD`,
+          ]
       : [
-          'valor carga    = no informado',
-          'seguro         = 0 (sin valor de carga)',
-          'CIF            = no aplica',
-          'impuesto 19%   = 0 (sin valor de carga)',
-          `costo total    = ${num(costoFlete, 2)} + 0 = ${num(costoTotal, 2)} USD`,
+          `valor carga    = ${tieneValorCarga ? `${num(valorMercaderia, 2)} USD` : 'no informado'} (informativo, no suma)`,
+          'seguro         = no aplica en exportacion',
+          'CIF            = no aplica en exportacion',
+          'impuesto 19%   = no aplica en exportacion',
+          `costo total    = ${num(costoFlete, 2)} + ${num(costoFleteLocal, 2)} + ${num(gastosPuerto, 2)} = ${num(costoTotal, 2)} USD`,
         ]),
     `transito       = ${diasBase} + ${diasContingencia} = ${diasTransito} dias`,
   ];
@@ -360,7 +411,7 @@ export function generarInformePDF(r, usuario) {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.text(
-    `Importar ${num(toneladas, 3)} toneladas desde ${origen.nombre} (${origen.pais}) a ${destino.nombre} (${destino.pais}).`,
+    `${esImportacion ? 'Importar' : 'Exportar'} ${num(toneladas, 3)} toneladas desde ${origen.nombre} (${origen.pais}) a ${destino.nombre} (${destino.pais}).`,
     MARGEN + 5,
     y + 12,
   );
@@ -374,7 +425,9 @@ export function generarInformePDF(r, usuario) {
   doc.setFontSize(12);
   doc.setTextColor(...COLOR.terracota);
   doc.text(
-    `Costo total ${tieneValorCarga ? '(flete + valor de la carga)' : '(solo flete)'}: ${usd(costoTotal)}`,
+    esImportacion
+      ? `Costo total (flete + valor de la carga + costos locales): ${usd(costoTotal)}`
+      : `Costo total (flete + costos locales): ${usd(costoTotal)}`,
     MARGEN + 5,
     y + 20,
   );
@@ -382,7 +435,7 @@ export function generarInformePDF(r, usuario) {
   // ------------------------------------------------------------------
   // Validacion y descarga
   // ------------------------------------------------------------------
-  pie(doc, `Cotizacion ${cotizacionId ? `N.${cotizacionId}` : 'simulacion'}`, cotizacionId);
+  pie(doc, `Cotizacion ${referencia}`, cotizacionId);
 
   const sello = [
     `cotizacion-${String(cotizacionId ?? 'simulacion').padStart(5, '0')}`,

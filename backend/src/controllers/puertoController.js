@@ -22,15 +22,19 @@ import {
 import { estadoContadores } from '../middleware/rateLimit.js';
 
 /**
- * GET /api/v1/puertos?region=CHINA
+ * GET /api/v1/puertos?region=CHINA&tipo_operacion=IMPORTACION
  *
  * Sin `region`, devuelve el catalogo completo separado en dos listas
  * porque la UI las necesita asi: un <select> de origen y otro de destino.
  * Si se manda una region, devuelve solo esa lista (array plano), que es
  * lo que consume el filtro opcional de la vista de historial.
+ *
+ * `tipo_operacion` acota los puertos a los que tienen tarifa de esa
+ * operacion: en una exportacion se ofrecen las salidas effective y no las
+ * entradas, que no tienen precio de salida.
  */
 export async function listar(req, res) {
-  const { region } = req.query ?? {};
+  const { region, tipo_operacion: tipoOperacion } = req.query ?? {};
 
   if (region) {
     const puertos = await puertoModel.listar(region);
@@ -42,8 +46,8 @@ export async function listar(req, res) {
   }
 
   const [origen, destino, todos] = await Promise.all([
-    puertoModel.listarOrigenesConTarifa(),
-    puertoModel.listarDestinosConTarifa(),
+    puertoModel.listarOrigenesConTarifa(tipoOperacion),
+    puertoModel.listarDestinosConTarifa(tipoOperacion),
     puertoModel.listar(),
   ]);
 
@@ -172,6 +176,7 @@ export async function crear(req, res) {
         puerto_origen_id: nuevoPuerto.id,
         puerto_destino_id: destino.id,
         tipo_contenedor: tarifa_inicial.tipo_contenedor || '40HC',
+        tipo_operacion: tarifa_inicial.tipo_operacion || 'IMPORTACION',
         precio_usd: Number(tarifa_inicial.precio_usd),
         dias_viaje_base: Number(tarifa_inicial.dias_viaje_base),
         capacidad_max_tn: Number(tarifa_inicial.capacidad_max_tn || 25),
@@ -181,6 +186,7 @@ export async function crear(req, res) {
         destino_nombre: destino.nombre,
         destino_pais: destino.pais_origen,
         precio_usd: Number(tarifa_inicial.precio_usd),
+        tipo_operacion: tarifa_inicial.tipo_operacion || 'IMPORTACION',
       };
     }
   });

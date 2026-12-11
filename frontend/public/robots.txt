@@ -1,0 +1,11 @@
+# Cotizador Logistico de Importaciones Comex - Cintac S.A.
+# Uso interno exclusivo: la aplicacion NO debe ser indexada por buscadores.
+User-agent: *
+Disallow: /
+
+# Regla explicita para los rastreadores que respetan la agrupacion por subcarpeta
+User-agent: Googlebot
+Disallow: /
+
+User-agent: Bingbot
+Disallow: /

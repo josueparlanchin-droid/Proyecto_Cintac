@@ -68,6 +68,7 @@ export default function Puertos() {
     incluirTarifa: true,
     puerto_destino_id: '',
     tipo_contenedor: '40HC',
+    tipo_operacion: 'IMPORTACION',
     precio_usd: '2450',
     dias_viaje_base: '32',
     capacidad_max_tn: '25',
@@ -173,6 +174,7 @@ export default function Puertos() {
       incluirTarifa: true,
       puerto_destino_id: primerDestino ? String(primerDestino.id) : '',
       tipo_contenedor: '40HC',
+      tipo_operacion: 'IMPORTACION',
       precio_usd: '2450',
       dias_viaje_base: '32',
       capacidad_max_tn: '25',
@@ -197,6 +199,7 @@ export default function Puertos() {
         payload.tarifa_inicial = {
           puerto_destino_id: Number(nuevoForm.puerto_destino_id),
           tipo_contenedor: nuevoForm.tipo_contenedor,
+          tipo_operacion: nuevoForm.tipo_operacion,
           precio_usd: Number(nuevoForm.precio_usd),
           dias_viaje_base: Number(nuevoForm.dias_viaje_base),
           capacidad_max_tn: Number(nuevoForm.capacidad_max_tn || 25),
@@ -757,7 +760,10 @@ export default function Puertos() {
                       </Campo>
 
                       <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr 1fr', gap: 'var(--esp-3)' }}>
-                        <Campo etiqueta="Tipo Contenedor" htmlFor="tarifa-tipo">
+                        <Campo
+                          etiqueta="Tipo Contenedor"
+                          htmlFor="tarifa-tipo"
+                        >
                           <select
                             id="tarifa-tipo"
                             className="control"
@@ -777,6 +783,22 @@ export default function Puertos() {
                                 {t.etiqueta}
                               </option>
                             ))}
+                          </select>
+                        </Campo>
+
+                        <Campo
+                          etiqueta="Operacion"
+                          htmlFor="tarifa-operacion"
+                          ayuda="Importacion o exportacion."
+                        >
+                          <select
+                            id="tarifa-operacion"
+                            className="control"
+                            value={nuevoForm.tipo_operacion}
+                            onChange={(e) => setNuevoForm({ ...nuevoForm, tipo_operacion: e.target.value })}
+                          >
+                            <option value="IMPORTACION">Importacion</option>
+                            <option value="EXPORTACION">Exportacion</option>
                           </select>
                         </Campo>
 

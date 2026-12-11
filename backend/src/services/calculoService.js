@@ -19,6 +19,24 @@
  * impuesto es informativo y NO se suma al total: el total que se cotiza es
  * flete + valor de la carga.
  *
+ * TIPO DE OPERACION (importacion / exportacion): cambia el juego de tarifas
+ * que aplica y la formula del total.
+ *
+ *   IMPORTACION:
+ *     flete_local y gastos_puerto suman al total y al CIF
+ *     costo_total = flete + valor_mercaderia + flete_local + gastos_puerto
+ *     CIF         = mercaderia + flete + flete_local + gastos_puerto + seguro
+ *
+ *   EXPORTACION:
+ *     el valor de la mercaderia es INFORMATIVO (es el valor de lo que se
+ *     exporta, no un costo del exportador) y no hay seguro, CIF ni impuesto
+ *     de importacion
+ *     costo_total = flete + flete_local + gastos_puerto
+ *
+ * Flete local y gastos en puerto son OPCIONALES y valen 0 cuando no se
+ * informan: a diferencia del valor de la mercaderia, aqui el cero es un dato
+ * conocido (no hay costo local), no un dato faltante.
+ *
  * La capacidad NO esta escrita aqui: se lee de la tarifa de la ruta
  * (columna capacidad_max_tn), con 23 tn para 20 pies y 25 tn para 40 pies
  * como valores de respaldo.
@@ -36,8 +54,12 @@ import {
   TASA_IMPUESTO_CIF,
   TASA_SEGURO,
   CAPACIDAD_POR_TIPO,
+  CAPACIDAD_BUQUE_20_PIES,
+  CAPACIDAD_BUQUE_40_PIES,
   MAX_TONELADAS_POR_CONTENEDOR,
   KG_POR_TONELADA,
+  TIPO_OPERACION_DEFAULT,
+  TIPOS_OPERACION,
   redondearMoneda,
   redondearPeso,
 } from '../utils/constantes.js';
@@ -149,10 +171,13 @@ export async function simular(entrada) {
   const {
     peso_kg: pesoKg,
     valor_mercaderia_usd: valorMercaderiaEntrada = null,
+    costo_flete_local: costoFleteLocalEntrada = 0,
+    gastos_puerto: gastosPuertoEntrada = 0,
     puerto_origen_id: puertoOrigenId,
     puerto_destino_id: puertoDestinoId,
     dias_contingencia: diasContingencia = 0,
     tipo_contenedor: tipoContenedorSolicitado = null,
+    tipo_operacion: tipoOperacionEntrada = null,
     usuario_id: usuarioId = null,
     guardar = false,
   } = entrada;
@@ -163,6 +188,18 @@ export async function simular(entrada) {
       ? null
       : Number(valorMercaderiaEntrada);
   const hayValorCarga = valorMercaderiaUsd !== null && valorMercaderiaUsd > 0;
+
+  // Los costos opcionales SI valen cero cuando no se informan: son un dato
+  // conocido (no hay flete local, no hay gastos portuarios), no un dato
+  // faltante como el valor de la mercaderia.
+  const costoFleteLocalUsd = Math.max(Number(costoFleteLocalEntrada) || 0, 0);
+  const gastosPuertoUsd = Math.max(Number(gastosPuertoEntrada) || 0, 0);
+
+  // La operacion define el juego de tarifas que aplica y la formula del total.
+  const tipoOperacion = TIPOS_OPERACION.includes(tipoOperacionEntrada)
+    ? tipoOperacionEntrada
+    : TIPO_OPERACION_DEFAULT;
+  const esImportacion = tipoOperacion === 'IMPORTACION';
 
   // --- 1. Validar que los puertos existan ---
   const origen = await puertoModel.buscarPorId(puertoOrigenId);
@@ -188,13 +225,14 @@ export async function simular(entrada) {
   let opciones = [];
 
   if (tipoSolicitado) {
-    const tarifa = await tarifaModel.buscarRuta(origen.id, destino.id, tipoSolicitado);
+    const tarifa = await tarifaModel.buscarRuta(origen.id, destino.id, tipoSolicitado, tipoOperacion);
 
     if (!tarifa) {
       const etiquetaTipo = tipoSolicitado === '20' ? '20 pies' : '40 pies';
       throw ApiError.conflicto(
         `No existe tarifa vigente para ${etiquetaTipo} en la ruta ${origen.nombre} (${origen.pais_origen}) -> ` +
-          `${destino.nombre} (${destino.pais_origen}). Cargue la planilla de tarifas correspondiente.`,
+          `${destino.nombre} (${destino.pais_origen}) para ${tipoOperacion === 'EXPORTACION' ? 'exportacion' : 'importacion'}. ` +
+          'Cargue la planilla de tarifas correspondiente.',
         { codigo: 'RUTA_SIN_TARIFA' },
       );
     }
@@ -202,14 +240,15 @@ export async function simular(entrada) {
     evaluacion = evaluarTarifa(tarifa, toneladas);
     opciones = [evaluacion];
   } else {
-    const tarifas = await tarifaModel.listarPorRuta(origen.id, destino.id);
+    const tarifas = await tarifaModel.listarPorRuta(origen.id, destino.id, tipoOperacion);
     opciones = ordenarTarifasPorCosto(tarifas, toneladas);
     evaluacion = opciones[0] ?? null;
 
     if (!evaluacion) {
       throw ApiError.conflicto(
         `No existe tarifa vigente para la ruta ${origen.nombre} (${origen.pais_origen}) -> ` +
-          `${destino.nombre} (${destino.pais_origen}). Cargue la planilla de tarifas correspondiente.`,
+          `${destino.nombre} (${destino.pais_origen}) para ${tipoOperacion === 'EXPORTACION' ? 'exportacion' : 'importacion'}. ` +
+          'Cargue la planilla de tarifas correspondiente.',
         { codigo: 'RUTA_SIN_TARIFA' },
       );
     }
@@ -225,16 +264,30 @@ export async function simular(entrada) {
   const tipoContenedor = tarifa.tipo_contenedor;
 
   // --- 4. Desglose financiero ---
+  //
+  // IMPORTACION: el costo total es flete + valor de la carga + flete local +
+  // gastos en puerto. El CIF (base imponible) incluye el flete maritimo, los
+  // costos locales y portuarios y el seguro; el impuesto del 19 % es
+  // informativo y NO se suma al total.
+  //
+  // EXPORTACION: el exportador paga el flete y los costos locales y
+  // portuarios. El valor de la merchaderia es el valor de lo que se exporta
+  // (informativo, no es un costo del exportador) y no hay CIF, seguro ni
+  // impuesto de importacion.
   const valorAseguradoUsd = hayValorCarga ? valorMercaderiaUsd : 0;
-  const seguroUsd = hayValorCarga ? redondearMoneda(valorAseguradoUsd * TASA_SEGURO) : 0;
-  const valorCifUsd = hayValorCarga
-    ? redondearMoneda(valorAseguradoUsd + costoFleteUsd + seguroUsd)
-    : 0;
-  const impuesto19CifUsd = hayValorCarga ? redondearMoneda(valorCifUsd * TASA_IMPUESTO_CIF) : 0;
+  const seguroUsd = esImportacion && hayValorCarga ? redondearMoneda(valorAseguradoUsd * TASA_SEGURO) : 0;
+  const valorCifUsd =
+    esImportacion && hayValorCarga
+      ? redondearMoneda(valorAseguradoUsd + costoFleteUsd + costoFleteLocalUsd + gastosPuertoUsd + seguroUsd)
+      : 0;
+  const impuesto19CifUsd =
+    esImportacion && hayValorCarga ? redondearMoneda(valorCifUsd * TASA_IMPUESTO_CIF) : 0;
 
-  // El total cotizado es flete + valor de la carga. El impuesto es solo
-  // informativo: se muestra en el desglose pero no se suma.
-  const costoTotalUsd = redondearMoneda(costoFleteUsd + valorAseguradoUsd);
+  // El total cotizado NO incluye el impuesto: se muestra en el desglose
+  // como dato informative.
+  const costoTotalUsd = esImportacion
+    ? redondearMoneda(costoFleteUsd + valorAseguradoUsd + costoFleteLocalUsd + gastosPuertoUsd)
+    : redondearMoneda(costoFleteUsd + costoFleteLocalUsd + gastosPuertoUsd);
 
   // --- 5. Dias de transito ---
   const diasTransito = tarifa.dias_viaje_base + diasContingencia;
@@ -248,6 +301,8 @@ export async function simular(entrada) {
     tipo_contenedor_automatico: tipoContenedorAutomatico,
     opciones_contenedor: opciones.map(describirOpcion),
     capacidad_max_tn: capacidadMaxTn,
+    /** Tipo de operacion comercial: IMPORTACION o EXPORTACION. */
+    tipo_operacion: tipoOperacion,
     /** Porcentaje de ocupacion del ultimo contenedor (util para la UI). */
     ocupacion_ultimo_contenedor_pct: redondearPeso(
       ((toneladas - (cantidadContenedores - 1) * capacidadMaxTn) / capacidadMaxTn) * 100,
@@ -275,6 +330,9 @@ export async function simular(entrada) {
     tiene_valor_carga: hayValorCarga,
     precio_contenedor_usd: precioContenedorUsd,
     costo_flete_usd: costoFleteUsd,
+    /** Costos opcionales informados por el usuario (0 si no se informan). */
+    costo_flete_local: redondearMoneda(costoFleteLocalUsd),
+    gastos_puerto: redondearMoneda(gastosPuertoUsd),
     seguro_usd: seguroUsd,
     valor_cif_usd: valorCifUsd,
     impuesto_19_cif_usd: impuesto19CifUsd,
@@ -291,6 +349,10 @@ export async function simular(entrada) {
       tasa_seguro: TASA_SEGURO,
       limite_toneladas_por_contenedor: capacidadMaxTn,
       tipo_contenedor: tipoContenedor,
+      tipo_operacion: tipoOperacion,
+      /** Capacidad maxima de buque, para la nota tecnica de la interfaz. */
+      capacidad_buque_20_pies: CAPACIDAD_BUQUE_20_PIES,
+      capacidad_buque_40_pies: CAPACIDAD_BUQUE_40_PIES,
     },
   };
 
@@ -316,6 +378,11 @@ export async function simular(entrada) {
       impuesto_19_cif_usd: impuesto19CifUsd,
       costo_total_usd: costoTotalUsd,
       dias_transito: diasTransito,
+      // Las columnas nuevas van al final de la lista: los marcadores
+      // posicionales del INSERT son fragiles y no se renumeran.
+      tipo_operacion: tipoOperacion,
+      costo_flete_local: redondearMoneda(costoFleteLocalUsd),
+      gastos_puerto: redondearMoneda(gastosPuertoUsd),
     });
 
     cotizacion = await cotizacionModel.buscarPorId(id);

@@ -124,23 +124,95 @@ copy backend\.env.example backend\.env   # Windows
 El motor está en `backend/src/services/calculoService.js` y es la única fuente
 de verdad: la UI y la prueba de API usan el mismo servicio.
 
+**Importación** (la carga entra al país):
+
 1. **Toneladas:** `tn = peso_kg / 1000`
 2. **Contenedores:** `ceil(tn / capacidad_max_tn)` con mínimo 1
-3. **Flete:** `contenedores × precio_usd` de la tarifa de la ruta
-4. **Seguro:** `valor_mercaderia_usd × 0.01` (0 si no se informa el valor)
-5. **CIF:** `mercancía + flete + seguro` (0 si no se informa el valor)
-6. **Impuesto (IVA 19%):** `CIF × 0.19` (informativo: no se suma al total)
-7. **Total:** `flete + valor_mercaderia_usd`; si no se informa el valor, **solo el flete**
-8. **Tránsito:** `días base de la tarifa + días de contingencia`
+3. **Flete marítimo:** `contenedores × precio_usd` de la tarifa de la ruta
+4. **Flete local y gastos en puerto:** opcionales, en USD; si no se informan valen 0
+5. **Seguro:** `valor_mercaderia_usd × 0.01` (0 si no se informa el valor)
+6. **CIF:** `mercancía + flete + flete local + gastos en puerto + seguro`
+7. **Impuesto (IVA 19%):** `CIF × 0.19` (informativo: no se suma al total)
+8. **Total:** `flete + valor_mercaderia_usd + flete_local + gastos_puerto`
+9. **Tránsito:** `días base de la tarifa + días de contingencia`
+
+**Exportación** (la carga sale del país): el exportador paga el flete y los
+costos locales y portuarios. El valor de la mercancía es **informativo** (es el
+valor de lo que se exporta, no un costo) y no hay CIF, seguro ni impuesto de
+importación.
+
+1. **Toneladas, contenedores y flete:** igual que en importación
+2. **Total:** `flete + flete_local + gastos_puerto`
+3. **Tránsito:** igual que en importación
 
 El valor de la carga es **opcional**: el cotizador solo exige origen, destino y
-peso. Un contenedor de 40 pies equivale a **25 tn** en el cálculo; el de 20 pies,
-a **23 tn** (capacidades confirmadas por el cliente). La interfaz muestra la
-cantidad de tn y los contenedores necesarios en vivo, mientras el usuario escribe.
+peso. Si no se informa, el total refleja **solo el flete marítimo más el flete
+local y los gastos en puerto** informados. Un contenedor de 40 pies equivale a
+**25 tn** en el cálculo; el de 20 pies, a **23 tn** (capacidades confirmadas por
+el cliente). La interfaz muestra la cantidad de tn y los contenedores necesarios
+en vivo, mientras el usuario escribe.
+
+> **Límites técnicos.** Un contenedor de 20 pies admite hasta **23 tn** y uno de
+> 40 pies hasta **25 tn**. La capacidad máxima de un buque portacontenedores es
+> de **24.000 contenedores de 20 pies** o **12.000 de 40 pies** (TEU). Son cotas
+> informativas: el número de contenedores sale siempre de dividir el peso entre
+> la capacidad del contenedor.
 
 Las tarifas incluyen las rutas directas **San Antonio → Callao** y
 **Valparaíso → Callao** (Perú), con 5 días de tránsito y precios de **900 USD**
 para 20 pies y **970 USD** para 40 pies.
+
+## Importación y exportación
+
+El cotizador separa dos operaciones comerciales, porque no son el mismo negocio:
+
+| | Importación | Exportación |
+| --- | --- | --- |
+| Sentido de la ruta | Mundo → Chile (y Chile → Perú) | Chile → destino exterior |
+| Tarifas | 33 rutas vigentes | 15 rutas vigentes |
+| Puertos que ofrece el formulario | Entrada y destinos nacionales | Salida Chilean y destinos exteriores |
+| El FOB | Suma al total | Informativo, no suma |
+| CIF, seguro e impuesto | Se calculan | No aplican |
+| Total | flete + FOB + flete local + gastos de puerto | flete + flete local + gastos de puerto |
+
+En la base, `tarifas_flete.tipo_operacion` distingue ambas y forma parte de la
+clave única junto con origen, destino y tipo de contenedor: la misma ruta puede
+tener precio de importación y de exportación. `cotizaciones_log.tipo_operacion`
+guarda con qué operación se hizo cada simulación.
+
+El catálogo de puertos también es sensible a la operación:
+`GET /puertos?tipo_operacion=IMPORTACION|EXPORTACION` devuelve solo los puertos
+que tienen tarifa de esa operación, así que el formulario nunca ofrece una ruta
+sin precio.
+
+## Costos opcionales del cotizador
+
+Además del valor de la mercancía, el formulario admite dos montos opcionales en
+USD, en importación y en exportación:
+
+- **`costo_flete_local`**: traslado inland hasta el puerto.
+- **`gastos_puerto`**: handling, almacenaje y gastos portuarios.
+
+Si se dejan vacíos valen **0**; si se ingresan, se suman al costo total, se
+muestran desglosados en la tarjeta de resultados, se guardan en el historial y
+aparecen en el informe PDF.
+
+## Referencia correlativa
+
+Cada cotización tiene una referencia derivativa de su id, con **un único
+formato** en toda la aplicación: `COT-0193`. Aparece en la tabla del historial,
+en los mensajes y en el nombre del PDF. El buscador del historial la acepta en
+cualquiera de estas formas: `193`, `#193` o `COT-0193`.
+
+## Uso interno exclusivo
+
+La aplicación es una herramienta interna y **no debe indexarse**:
+
+- `frontend/index.html` declara `<meta name="robots" content="noindex, nofollow">`.
+- `frontend/public/robots.txt` bloquea a todos los rastreadores con `Disallow: /`.
+- `frontend/vercel.json` envía la cabecera `X-Robots-Tag: noindex, nofollow` en cada respuesta.
+- El auto-registro **solo acepta correos del dominio `@cintac.cl`**: el backend lo
+  valida con un esquema Zod y responde `400` con el detalle por campo.
 
 ## Estructura del proyecto
 
@@ -181,17 +253,17 @@ para 20 pies y **970 USD** para 40 pies.
 | `GET` | `/usuarios` | Jefatura | Cuentas con su bitácora de acciones |
 | `PATCH` | `/usuarios/:id/rol` | Jefatura | Promueve o degrada entre Analista y Administrador |
 | `PATCH` | `/usuarios/:id/activo` | Jefatura | Da de baja o reactiva una cuenta |
-| `GET` | `/puertos` | Autenticado | Puertos disponibles para cotización |
+| `GET` | `/puertos` | Autenticado | Puertos disponibles para cotización (`?tipo_operacion=`) |
 | `GET` | `/puertos/admin` | Jefatura | Mantenedor de puertos con métricas de tarifas y uso |
-| `POST` | `/puertos` | Jefatura | Alta de nuevo puerto con opción de tarifa inicial |
+| `POST` | `/puertos` | Jefatura | Alta de nuevo puerto con opción de tarifa inicial (importación o exportación) |
 | `PUT` | `/puertos/:id` | Jefatura | Edición de datos básicos del puerto |
 | `DELETE` | `/puertos/:id` | Jefatura | Elimina puerto (protegido si tiene historial contable) |
-| `POST` | `/cotizaciones/calcular` | Autenticado | Simula una cotización |
-| `GET` | `/cotizaciones/historial` | Autenticado | Historial con filtros y paginación |
-| `GET` | `/cotizaciones/resumen` | Autenticado | Métricas agregadas |
+| `POST` | `/cotizaciones/calcular` | Autenticado | Simula una cotización (`tipo_operacion`, `costo_flete_local`, `gastos_puerto`) |
+| `GET` | `/cotizaciones/historial` | Autenticado | Historial con filtros y paginación (`?tipo_operacion=`, `?busqueda=` por referencia o puerto) |
+| `GET` | `/cotizaciones/resumen` | Autenticado | Métricas agregadas (aisladas por rol y por operación) |
 | `GET` | `/cotizaciones/:id` | Autenticado | Detalle |
 | `DELETE` | `/cotizaciones/:id` | Jefatura | Elimina |
-| `GET` | `/tarifas` | Autenticado | Listado de tarifas |
+| `GET` | `/tarifas` | Autenticado | Listado de tarifas (`?tipo_operacion=`) |
 | `GET` | `/tarifas/plantilla` | Jefatura | Descarga plantilla CSV |
 | `POST` | `/tarifas/upload` | Jefatura | Carga `.xlsx`/`.xls`/`.csv` |
 | `GET` | `/health` | Público | Estado del servicio |
@@ -285,14 +357,15 @@ estas columnas:
 | `puerto_destino` | Sí | `CLSAI` |
 | `precio_usd` | Sí | `2450` |
 | `tipo_contenedor` | No | `40HC` (válidos: `20`, `40`, `40HC`, `40RF`) |
+| `tipo_operacion` | No | `IMPORTACION` o `EXPORTACION` (si no viene: `IMPORTACION`) |
 | `dias_viaje_base` | No | `28` |
 | `capacidad_max_tn` | No | `25` (23 si el tipo es `20`) |
 
 La importación es **idempotente**: volver a subir la misma ruta actualiza el
-precio en vez de duplicar. Se aceptan rutas internacionales → Chile y
-Chile → Callao. Las filas inválidas se omiten y se informan al usuario en
-lugar de abortar toda la carga. Hay una plantilla descargable en
-`frontend/public/plantilla-tarifas.csv`.
+precio en vez de duplicar. Se aceptan rutas internacionales → Chile,
+Chile → Callao y Chile → destino exterior (exportación). Las filas inválidas se
+omiten y se informan al usuario en lugar de abortar toda la carga. Hay una
+plantilla descargable en `frontend/public/plantilla-tarifas.csv`.
 
 ## Mantenedor de puertos (Jefatura Comex)
 
@@ -304,6 +377,7 @@ permite administrar el catálogo oficial de puertos:
 - **Tarifa inicial integrada:** Al dar de alta un puerto, el administrador puede activar
   opcionalmente una tarifa inicial a un puerto de destino (San Antonio, Valparaíso, etc.),
   dejándolo inmediatamente cotizable en el formulario sin requerir una importación de planilla posterior.
+  La tarifa inicial declara si es de **importación** o de **exportación**.
 - **Edición y filtros:** Búsqueda en vivo por nombre/código/país y filtrado por región y estado tarifario.
 - **Protección contable de borrado:** Si un puerto registra cotizaciones históricas en `cotizaciones_log`,
   el sistema impide su eliminación protegiendo la integridad referencial y la trazabilidad de auditoría.
@@ -345,14 +419,17 @@ npm run verificar:api    # solo la API
 ```
 
 - `frontend/scripts/verificar-frontend.js` maneja Chrome Headless por el
-  protocolo DevTools y comprueba 73 casos reales de interfaz: montaje, login,
-  conversión kg→tn en vivo, cálculo, PDF, historial, permisos del Analista,
-  alta real de usuario pendiente de aprobación, persistencia de sesión y
-  ausencia de errores de consola.
+  protocolo DevTools y comprueba 85 casos reales de interfaz: montaje, login,
+  conversión kg→tn en vivo, cálculo, PDF, historial, búsqueda por referencia,
+  selector de operación, costos opcionales, panel de impacto, permisos del
+  Analista, alta real de usuario pendiente de aprobación, persistencia de sesión
+  y ausencia de errores de consola.
 - `backend/scripts/verificar-api.js` recorre los endpoints de extremo a extremo y
-  comprueba 125 casos, incluidos los límites de 23 tn (20 pies) y 25 tn
-  (40 pies), la selección automática por costo, las rutas Chile → Callao, el
-  registro pendiente de aprobación, el aislamiento por rol y el rate limiting.
+  comprueba 144 casos, incluidos los límites de 23 tn (20 pies) y 25 tn
+  (40 pies), la selección automática por costo, las rutas Chile → Callao, la
+  separación entre importación y exportación, los costos opcionales, la
+  referencia correlativa, el registro pendiente de aprobación, el aislamiento
+  por rol y el rate limiting.
 
 > El orden importa: la prueba de la API es la última a propósito, porque agota
 > el cupo de 20 intentos de login para comprobar el bloqueo. Si la ejecutas por
@@ -394,7 +471,8 @@ npm run reset
 ```
 
 Esto **borra todas las tablas** de la base a la que apunte `DATABASE_URL` y
-vuelve a cargar usuarios, puertos, tarifas y las 15 cotizaciones de ejemplo.
+vuelve a cargar usuarios, puertos, tarifas (33 de importación y 15 de
+exportación) y las 18 cotizaciones de ejemplo.
 
 - A diferencia de SQLite, aquí no hace falta detener el backend para borrar:
   PostgreSQL opera con la base en línea. Aun así se recomienda, para no tener
@@ -556,12 +634,24 @@ Cinco tablas:
 | --- | --- |
 | `usuarios` | Cuentas con rol (`ADMIN_COMEX` o `ANALISTA`) y hash bcrypt |
 | `puertos` | Puertos disponibles |
-| `tarifas_flete` | Precio, tránsito y contingencia por puerto de origen/destino |
-| `cotizaciones_log` | Historial de cotizaciones con su desglose completo |
+| `tarifas_flete` | Precio, tránsito y capacidad por puerto de origen/destino, tipo de contenedor y tipo de operación |
+| `cotizaciones_log` | Historial de cotizaciones con su desglose completo, la operación y los costos opcionales |
 | `usuarios_auditoria` | Bitácora de altas, cambios y bajas de usuarios |
 
 Decisiones de diseño relevantes para PostgreSQL:
 
+- **El esquema se aplica en cada arranque, no solo el primero.** `schema.sql`
+  usa `CREATE TABLE IF NOT EXISTS` y, para las columnas nuevas, bloques `DO`
+  que consultan `information_schema`: PostgreSQL no tiene `ADD COLUMN IF NOT
+  EXISTS` y el archivo se ejecuta completo en cada boot. Las columnas nuevas
+  llevan `DEFAULT`, así que la migración de datos es automática: las tarifas y
+  cotizaciones existentes quedaron como `IMPORTACION` sin ningún `UPDATE`.
+- **La clave única de las tarifas incluye la operación**
+  `(origen, destino, tipo_contenedor, tipo_operacion)`, porque la misma ruta
+  tiene precio propio para importación y para exportación. La clave vieja se
+  elimina consultando `pg_constraint`: PostgreSQL genera ese nombre a partir de
+  las columnas y lo trunca a 63 caracteres, así que el nombre real en la base no
+  es el que se espera.
 - **`NUMERIC` e `int8` se convierten a `Number`** al leer. PostgreSQL los entrega
   como texto para no perder precisión; la app necesita aritmética normal, y los
   valores son magnitudes que caben holgadamente en un `Number` de JavaScript. La
@@ -576,6 +666,9 @@ Decisiones de diseño relevantes para PostgreSQL:
   un error inesperado de base, la transacción revierte todo.
 - **El pool es de 10 conexiones** (`max: 10`), acorde al plan gratuito de Neon y
   al único proceso Node que levanta Render.
+- **La referencia correlativa no es una columna**: se deriva del `id`, que ya es
+  correlativo. Así no hay una secuencia que mantener ni una columna que pueda
+  quedar desalineada.
 
 Para construir el esquema manualmente o crear una base vacía:
 

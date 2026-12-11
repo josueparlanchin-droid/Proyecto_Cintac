@@ -173,8 +173,9 @@ export const api = {
   /** GET /auth/me */
   perfil: () => peticion('/auth/me'),
 
-  /** GET /puertos */
-  puertos: () => peticion('/puertos'),
+  /** GET /puertos?tipo_operacion=IMPORTACION|EXPORTACION */
+  puertos: (tipoOperacion) =>
+    peticion(`/puertos${tipoOperacion ? `?tipo_operacion=${tipoOperacion}` : ''}`),
 
   /** POST /cotizaciones/calcular */
   calcular: (datos) => peticion('/cotizaciones/calcular', { metodo: 'POST', cuerpo: datos }),
@@ -202,8 +203,9 @@ export const api = {
   /** DELETE /cotizaciones/:id */
   eliminarCotizacion: (id) => peticion(`/cotizaciones/${id}`, { metodo: 'DELETE' }),
 
-  /** GET /tarifas */
-  tarifas: () => peticion('/tarifas'),
+  /** GET /tarifas?tipo_operacion=IMPORTACION|EXPORTACION */
+  tarifas: (tipoOperacion) =>
+    peticion(`/tarifas${tipoOperacion ? `?tipo_operacion=${tipoOperacion}` : ''}`),
 
   /** POST /tarifas/upload */
   subirTarifas: (archivo) => {

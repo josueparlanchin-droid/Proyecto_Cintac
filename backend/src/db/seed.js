@@ -30,6 +30,7 @@ import {
   CAPACIDAD_POR_TIPO,
   MAX_TONELADAS_POR_CONTENEDOR,
   TIPO_CONTENEDOR_DEFAULT,
+  TIPO_OPERACION_DEFAULT,
 } from '../utils/constantes.js';
 import { logger } from '../utils/logger.js';
 
@@ -84,6 +85,8 @@ const PUERTOS = [
 //    precio en USD por contenedor, dias de viaje base directo.
 //    Las rutas historicas usan 40'HC (25 tn). Las rutas Chile -> Callao
 //    se tarifan en 20 pies (23 tn) y 40 pies (25 tn).
+//    tipo_operacion separa IMPORTACION de EXPORTACION: las rutas de
+//    exportacion son el sentido inverso y tienen su propio precio.
 // ==================================================================
 const TARIFAS = [
   // Shanghai -> Chile
@@ -138,6 +141,28 @@ const TARIFAS = [
   // Valparaiso (Chile) -> Callao (Peru), ruta directa
   { origen: 'CLVAP', destino: 'PECLL', tipo_contenedor: '20', capacidad_max_tn: CAPACIDAD_POR_TIPO['20'], precio_usd: 900, dias_viaje_base: 5 },
   { origen: 'CLVAP', destino: 'PECLL', tipo_contenedor: '40', capacidad_max_tn: CAPACIDAD_POR_TIPO['40'], precio_usd: 970, dias_viaje_base: 5 },
+
+  // ---------------------------------------------------------------
+  // EXPORTACION: Chile -> destino exterior.
+  // Es el sentido inverso de las rutas de importacion y tiene su propio
+  // precio: el exportador paga el flete de salida, con un recargo
+  // aproximado sobre el precio de entrada.
+  // ---------------------------------------------------------------
+  { origen: 'CLSAI', destino: 'CNSHA', tipo_operacion: 'EXPORTACION', precio_usd: 2690, dias_viaje_base: 33 },
+  { origen: 'CLSAI', destino: 'CNNGB', tipo_operacion: 'EXPORTACION', precio_usd: 2650, dias_viaje_base: 32 },
+  { origen: 'CLSAI', destino: 'CNTAO', tipo_operacion: 'EXPORTACION', precio_usd: 2700, dias_viaje_base: 34 },
+  { origen: 'CLSAI', destino: 'NLRTM', tipo_operacion: 'EXPORTACION', precio_usd: 2110, dias_viaje_base: 25 },
+  { origen: 'CLSAI', destino: 'DEHAM', tipo_operacion: 'EXPORTACION', precio_usd: 2170, dias_viaje_base: 26 },
+  { origen: 'CLSAI', destino: 'USMIA', tipo_operacion: 'EXPORTACION', precio_usd: 1630, dias_viaje_base: 10 },
+  { origen: 'CLVAP', destino: 'CNSHA', tipo_operacion: 'EXPORTACION', precio_usd: 2620, dias_viaje_base: 32 },
+  { origen: 'CLVAP', destino: 'CNNGB', tipo_operacion: 'EXPORTACION', precio_usd: 2580, dias_viaje_base: 31 },
+  { origen: 'CLVAP', destino: 'CNTAO', tipo_operacion: 'EXPORTACION', precio_usd: 2630, dias_viaje_base: 33 },
+  { origen: 'CLVAP', destino: 'NLRTM', tipo_operacion: 'EXPORTACION', precio_usd: 2040, dias_viaje_base: 24 },
+  { origen: 'CLVAP', destino: 'DEHAM', tipo_operacion: 'EXPORTACION', precio_usd: 2100, dias_viaje_base: 25 },
+  { origen: 'CLVAP', destino: 'USMIA', tipo_operacion: 'EXPORTACION', precio_usd: 1570, dias_viaje_base: 9 },
+  { origen: 'CLSAV', destino: 'CNSHA', tipo_operacion: 'EXPORTACION', precio_usd: 2740, dias_viaje_base: 34 },
+  { origen: 'CLSAV', destino: 'CNNGB', tipo_operacion: 'EXPORTACION', precio_usd: 2690, dias_viaje_base: 33 },
+  { origen: 'CLSAV', destino: 'CNTAO', tipo_operacion: 'EXPORTACION', precio_usd: 2800, dias_viaje_base: 34 },
 ];
 
 // ==================================================================
@@ -168,6 +193,13 @@ const COTIZACIONES_EJEMPLO = [
   // Rutas Chile -> Callao: un caso en 20 pies y otro sin valor de carga.
   { peso_kg: 21_000,   valor_mercaderia_usd: 75_000,   origen: 'CLSAI', destino: 'PECLL', tipo_contenedor: '20', dias_contingencia: 2 },
   { peso_kg: 22_000,   valor_mercaderia_usd: null,      origen: 'CLVAP', destino: 'PECLL', tipo_contenedor: '40HC', dias_contingencia: 0 },
+
+  // Exportacion (Chile -> destino exterior). El valor de la mercaderia se
+  // informa como dato, pero en una exportacion NO suma al total: el
+  // exportador paga flete + costos locales.
+  { peso_kg: 18_000,   valor_mercaderia_usd: 54_000,   origen: 'CLSAI', destino: 'CNSHA', tipo_operacion: 'EXPORTACION', dias_contingencia: 3 },
+  { peso_kg: 25_000,   valor_mercaderia_usd: 78_500,   origen: 'CLVAP', destino: 'CNNGB', tipo_operacion: 'EXPORTACION', dias_contingencia: 5 },
+  { peso_kg: 22_000,   valor_mercaderia_usd: null,      origen: 'CLSAI', destino: 'USMIA', tipo_operacion: 'EXPORTACION', dias_contingencia: 2 },
 ];
 
 /**
@@ -248,6 +280,7 @@ export async function sembrar() {
         puerto_origen_id: origenId,
         puerto_destino_id: destinoId,
         tipo_contenedor: tarifa.tipo_contenedor ?? TIPO_CONTENEDOR_DEFAULT,
+        tipo_operacion: tarifa.tipo_operacion ?? TIPO_OPERACION_DEFAULT,
         precio_usd: tarifa.precio_usd,
         dias_viaje_base: tarifa.dias_viaje_base,
         capacidad_max_tn: tarifa.capacidad_max_tn ?? MAX_TONELADAS_POR_CONTENEDOR,
@@ -290,6 +323,7 @@ export async function sembrar() {
             puerto_destino_id: idPorCodigo.get(caso.destino),
             dias_contingencia: caso.dias_contingencia,
             tipo_contenedor: caso.tipo_contenedor ?? TIPO_CONTENEDOR_DEFAULT,
+            tipo_operacion: caso.tipo_operacion ?? TIPO_OPERACION_DEFAULT,
             usuario_id: usuarioId,
             guardar: true,
           });

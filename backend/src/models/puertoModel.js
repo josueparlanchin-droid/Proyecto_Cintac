@@ -50,31 +50,48 @@ const ORDEN_REGION = `
  * Puertos que pueden ser ORIGEN: los que tienen al menos una tarifa.
  * Evita ofrecer en el formulario una ruta que el motor rechazaria.
  *
+ * El filtro por operacion es opcional: sin el, el puerto aparece si tiene
+ * CUALQUIER tarifa; con el, solo si tiene tarifa de esa operacion. Asi, en
+ * una exportacion se ofrecen los puertos de salida Effective y no tambien
+ * los de entrada, que no tienen precio de salida.
+ *
+ * @param {string|null} [tipoOperacion]
  * @returns {Promise<object[]>}
  */
-export async function listarOrigenesConTarifa() {
-  return queryAll(`
+export async function listarOrigenesConTarifa(tipoOperacion = null) {
+  return queryAll(
+    `
     SELECT * FROM puertos p
     WHERE EXISTS (
-      SELECT 1 FROM tarifas_flete t WHERE t.puerto_origen_id = p.id
+      SELECT 1 FROM tarifas_flete t
+      WHERE t.puerto_origen_id = p.id
+        ${tipoOperacion ? 'AND t.tipo_operacion = $1' : ''}
     )
     ORDER BY ${ORDEN_REGION}, nombre ASC
-  `);
+  `,
+    tipoOperacion ? [tipoOperacion] : [],
+  );
 }
 
 /**
  * Puertos que pueden ser DESTINO: los que tienen al menos una tarifa.
  *
+ * @param {string|null} [tipoOperacion]
  * @returns {Promise<object[]>}
  */
-export async function listarDestinosConTarifa() {
-  return queryAll(`
+export async function listarDestinosConTarifa(tipoOperacion = null) {
+  return queryAll(
+    `
     SELECT * FROM puertos p
     WHERE EXISTS (
-      SELECT 1 FROM tarifas_flete t WHERE t.puerto_destino_id = p.id
+      SELECT 1 FROM tarifas_flete t
+      WHERE t.puerto_destino_id = p.id
+        ${tipoOperacion ? 'AND t.tipo_operacion = $1' : ''}
     )
     ORDER BY ${ORDEN_REGION}, nombre ASC
-  `);
+  `,
+    tipoOperacion ? [tipoOperacion] : [],
+  );
 }
 
 /**

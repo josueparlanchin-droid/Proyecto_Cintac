@@ -17,6 +17,7 @@ import { Alerta, Campo, Cargador, Stat } from '../components/Comunes';
 import PanelResultados from '../components/PanelResultados';
 import {
   formatearPeso,
+  formatearReferencia,
   formatearToneladas,
   REGIONES,
   claseRegion,
@@ -57,9 +58,12 @@ export default function Cotizador() {
   // --- Formulario ---
   const [pesoKg, setPesoKg] = useState('18000');
   const [valorMercaderia, setValorMercaderia] = useState('');
+  const [costoFleteLocal, setCostoFleteLocal] = useState('');
+  const [gastosPuerto, setGastosPuerto] = useState('');
   const [origenId, setOrigenId] = useState('');
   const [destinoId, setDestinoId] = useState('');
   const [tipoContenedor, setTipoContenedor] = useState('auto');
+  const [tipoOperacion, setTipoOperacion] = useState('IMPORTACION');
   const [contingencia, setContingencia] = useState(0);
   const [guardar, setGuardar] = useState(true);
 
@@ -71,22 +75,34 @@ export default function Cotizador() {
 
   // ==================================================================
   // Carga del catalogo de puertos
+  //
+  // El catalogo depende del tipo de operacion: en una importacion se ofrecen
+  // los puertos de entrada (China/Europa/America) y los de destino nacional;
+  // en una exportacion, los puertos de salida Effective y los destinos
+  // exteriores. El backend ya devuelve solo los que tienen tarifa de esa
+  // operacion, asi que la lista nunca ofrece una ruta sin precio.
   // ==================================================================
   useEffect(() => {
     let vigente = true;
 
     async function cargar() {
       try {
-        const { datos } = await api.puertos();
+        const { datos } = await api.puertos(tipoOperacion);
         if (!vigente) return;
 
         setPuertos(datos);
 
-        // Se preselecciona la primera ruta disponible (China -> Chile),
-        // que es el caso de uso mas frecuente en la operacion real. El
-        // destino tambien puede ser Callao (Peru), por eso se busca Chile.
-        const primerOrigen = datos.origenPorRegion?.CHINA?.[0] ?? datos.origen[0];
-        const primerDestino = datos.destino.find((p) => p.region === 'CHILE') ?? datos.destino[0];
+        // Se preselecciona la primera ruta disponible del caso de uso mas
+        // frecuente: importacion -> China a Chile; exportacion -> Chile al
+        // primer destino exterior. El destino tambien puede ser Callao
+        // (Peru), por eso en importacion se busca Chile.
+        const esImportacion = tipoOperacion === 'IMPORTACION';
+        const primerOrigen = esImportacion
+          ? datos.origenPorRegion?.CHINA?.[0] ?? datos.origen[0]
+          : datos.origen.find((p) => p.region === 'CHILE') ?? datos.origen[0];
+        const primerDestino = esImportacion
+          ? datos.destino.find((p) => p.region === 'CHILE') ?? datos.destino[0]
+          : datos.destino.find((p) => p.region !== 'CHILE') ?? datos.destino[0];
 
         if (primerOrigen) setOrigenId(String(primerOrigen.id));
         if (primerDestino) setDestinoId(String(primerDestino.id));
@@ -101,7 +117,7 @@ export default function Cotizador() {
     return () => {
       vigente = false;
     };
-  }, []);
+  }, [tipoOperacion]);
 
   // ==================================================================
   // Conversion en vivo kg -> tn (feedback inmediato, no es el resultado final)
@@ -138,9 +154,24 @@ export default function Cotizador() {
   const valorInformado = Number.isFinite(valorMercaderiaNumero) && valorMercaderiaNumero > 0;
   const valorInvalido = valorMercaderia.trim() !== '' && !valorInformado;
 
+  // Flete local y gastos en puerto son opcionales: si se dejan vacios valen
+  // cero. A diferencia del valor de la mercaderia, el cero es un dato
+  // conocido (no hay costo local), no un dato faltante.
+  const fleteLocalNumero = aNumero(costoFleteLocal);
+  const fleteLocalInformado = Number.isFinite(fleteLocalNumero) && fleteLocalNumero >= 0;
+  const fleteLocalInvalido = costoFleteLocal.trim() !== '' && !fleteLocalInformado;
+
+  const gastosPuertoNumero = aNumero(gastosPuerto);
+  const gastosPuertoInformado = Number.isFinite(gastosPuertoNumero) && gastosPuertoNumero >= 0;
+  const gastosPuertoInvalido = gastosPuerto.trim() !== '' && !gastosPuertoInformado;
+
+  const esImportacion = tipoOperacion === 'IMPORTACION';
+
   const formularioValido =
     conversiones.valido &&
     !valorInvalido &&
+    !fleteLocalInvalido &&
+    !gastosPuertoInvalido &&
     Boolean(origenId) &&
     Boolean(destinoId);
 
@@ -162,18 +193,24 @@ export default function Cotizador() {
         puerto_destino_id: Number(destinoId),
         dias_contingencia: Number(contingencia),
         guardar,
+        tipo_operacion: tipoOperacion,
       };
 
       // Sin tipo, el backend compara las tarifas de la ruta y elige el menor flete.
       if (!esAutomatico) cuerpo.tipo_contenedor = tipoContenedor;
       if (valorInformado) cuerpo.valor_mercaderia_usd = valorMercaderiaNumero;
 
+      // Los costos opcionales solo viajan cuando se informan: el backend los
+      // normaliza a cero si no llegan.
+      if (fleteLocalInformado) cuerpo.costo_flete_local = fleteLocalNumero;
+      if (gastosPuertoInformado) cuerpo.gastos_puerto = gastosPuertoNumero;
+
       const { datos } = await api.calcular(cuerpo);
 
       setResultado(datos);
 
       if (datos.registrada) {
-        setExito(`Cotizacion N.${datos.cotizacion_id} registrada en el historial.`);
+        setExito(`Cotizacion ${formatearReferencia(datos.cotizacion_id)} registrada en el historial.`);
       }
     } catch (fallo) {
       setError({ mensaje: fallo.message, detalle: fallo.detalle });
@@ -206,9 +243,11 @@ export default function Cotizador() {
     <div className="pagina">
       <div className="pagina__encabezado">
         <div>
-          <h1 className="pagina__titulo">Cotizacion de Importacion</h1>
+          <h1 className="pagina__titulo">
+            Cotizacion de {esImportacion ? 'Importacion' : 'Exportacion'}
+          </h1>
           <p className="pagina__descripcion">
-            Simule el costo y los plazos de una importacion. El sistema elige
+            Simule el costo y los plazos de una {esImportacion ? 'importacion' : 'exportacion'}. El sistema elige
             automaticamente el contenedor de menor costo segun el peso y las tarifas
             de la ruta. En Opciones avanzadas puede forzar{' '}
             <strong>20 pies (23 tn)</strong> o <strong>40 pies (25 tn)</strong>.
@@ -241,6 +280,32 @@ export default function Cotizador() {
           </div>
 
           <div className="tarjeta__cuerpo">
+            {/* --- Tipo de operacion: define tarifas, puertos y formula --- */}
+            <Campo
+              etiqueta="Tipo de operacion"
+              htmlFor="tipoOperacion"
+              requerido
+              ayuda={
+                esImportacion
+                  ? 'Importacion: la carga entra al pais. El total suma el valor de la mercaderia.'
+                  : 'Exportacion: la carga sale del pais. El valor de la mercaderia es informativo y no suma al total.'
+              }
+            >
+              <select
+                id="tipoOperacion"
+                name="tipoOperacion"
+                className="control"
+                value={tipoOperacion}
+                onChange={(e) => {
+                  setTipoOperacion(e.target.value);
+                  setResultado(null);
+                }}
+              >
+                <option value="IMPORTACION">Importacion</option>
+                <option value="EXPORTACION">Exportacion</option>
+              </select>
+            </Campo>
+
             {/* --- Peso con conversion en vivo --- */}
             <Campo
               etiqueta="Peso de la carga"
@@ -288,7 +353,9 @@ export default function Cotizador() {
               ayuda={
                 valorInvalido
                   ? 'Ingrese un monto mayor que cero o deje el campo vacio.'
-                  : 'Opcional. Si lo conoce, el total sera el flete mas este valor. Si lo deja vacio, el total sera solo el flete.'
+                  : esImportacion
+                    ? 'Opcional. Si lo conoce, el total sera el flete mas este valor. Si lo deja vacio, el total sera solo el flete.'
+                    : 'Opcional e informativo: es el valor de lo que se exporta, no un costo del exportador, asi que no suma al total.'
               }
             >
               <input
@@ -303,6 +370,55 @@ export default function Cotizador() {
                 autoComplete="off"
               />
             </Campo>
+
+            {/* --- Costos opcionales: flete local y gastos en puerto --- */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--esp-3)' }}>
+              <Campo
+                etiqueta="Flete local (opcional)"
+                htmlFor="fleteLocal"
+                sufijo="USD"
+                ayuda={
+                  fleteLocalInvalido
+                    ? 'Ingrese un monto valido.'
+                    : 'Traslado inland hasta el puerto. Vacio = 0.'
+                }
+              >
+                <input
+                  id="fleteLocal"
+                  name="fleteLocal"
+                  type="text"
+                  inputMode="decimal"
+                  className="control"
+                  value={costoFleteLocal}
+                  onChange={(e) => setCostoFleteLocal(e.target.value)}
+                  placeholder="Ej. 800 (opcional)"
+                  autoComplete="off"
+                />
+              </Campo>
+
+              <Campo
+                etiqueta="Gastos en puerto (opcional)"
+                htmlFor="gastosPuerto"
+                sufijo="USD"
+                ayuda={
+                  gastosPuertoInvalido
+                    ? 'Ingrese un monto valido.'
+                    : 'Handling y gastos portuarios. Vacio = 0.'
+                }
+              >
+                <input
+                  id="gastosPuerto"
+                  name="gastosPuerto"
+                  type="text"
+                  inputMode="decimal"
+                  className="control"
+                  value={gastosPuerto}
+                  onChange={(e) => setGastosPuerto(e.target.value)}
+                  placeholder="Ej. 350 (opcional)"
+                  autoComplete="off"
+                />
+              </Campo>
+            </div>
 
             {/* --- Puerto de origen --- */}
             <Campo etiqueta="Puerto de origen" htmlFor="origen" requerido>
@@ -388,6 +504,20 @@ export default function Cotizador() {
                   </select>
                 </Campo>
 
+                {/* --- Nota tecnica: limites de contenedor y de buque --- */}
+                <div className="nota-tecnica">
+                  <strong>Limites tecnicos</strong>
+                  <ul>
+                    <li>Contenedor de 20 pies: hasta <strong>23 tn</strong>.</li>
+                    <li>Contenedor de 40 pies (40, 40HC, 40RF): hasta <strong>25 tn</strong>.</li>
+                    <li>Capacidad maxima de buque: <strong>24.000 contenedores de 20 pies</strong> o <strong>12.000 de 40 pies</strong> (TEU).</li>
+                  </ul>
+                  <p className="nota-tecnica__pie">
+                    El calculo por peso no cambia con estos limites: el numero de contenedores
+                    sale de dividir el peso entre la capacidad del contenedor.
+                  </p>
+                </div>
+
                 <Campo
                   etiqueta="Dias de contingencia"
                   htmlFor="contingencia"
@@ -436,7 +566,8 @@ export default function Cotizador() {
 
             {!formularioValido && (
               <p className="campo__ayuda" style={{ textAlign: 'center', marginTop: 'var(--esp-2)' }}>
-                Complete el peso y ambos puertos para continuar. El valor de la carga es opcional.
+                Complete el peso y ambos puertos para continuar. El valor de la carga, el flete local
+                y los gastos en puerto son opcionales.
               </p>
             )}
           </div>

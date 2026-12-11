@@ -15,6 +15,7 @@
  */
 
 import { queryOne, queryAll, query, insertarDevolviendoId } from '../config/db.js';
+import { TIPO_OPERACION_DEFAULT } from '../utils/constantes.js';
 
 /** SELECT base con los nombres de puerto resueltos via JOIN. */
 const SELECT_BASE = `
@@ -46,8 +47,8 @@ export async function crear(cotizacion) {
         puerto_origen_id, puerto_destino_id, tipo_contenedor, dias_viaje_base,
         valor_mercaderia_usd, capacidad_max_tn, precio_contenedor_usd, dias_contingencia,
         costo_flete_usd, seguro_usd, valor_cif_usd, impuesto_19_cif_usd, costo_total_usd,
-        dias_transito, fecha_creacion
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NOW())
+        dias_transito, tipo_operacion, costo_flete_local, gastos_puerto, fecha_creacion
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, NOW())
       RETURNING id`,
     [
       cotizacion.usuario_id,
@@ -68,6 +69,9 @@ export async function crear(cotizacion) {
       cotizacion.impuesto_19_cif_usd,
       cotizacion.costo_total_usd,
       cotizacion.dias_transito,
+      cotizacion.tipo_operacion ?? TIPO_OPERACION_DEFAULT,
+      cotizacion.costo_flete_local ?? 0,
+      cotizacion.gastos_puerto ?? 0,
     ],
   );
 }
@@ -79,7 +83,9 @@ export async function crear(cotizacion) {
  * @param {number|null} [filtros.usuarioId]   null = historial global (solo ADMIN).
  * @param {number|null} [filtros.puertoOrigenId]
  * @param {number|null} [filtros.puertoDestinoId]
- * @param {string|null} [filtros.busqueda]     Coincide con nombre de puerto.
+ * @param {string|null} [filtros.busqueda]     Coincide con nombre de puerto o con la
+ *                                             referencia correlativa ("193", "#193", "COT-0193").
+ * @param {string|null} [filtros.tipoOperacion] 'IMPORTACION' | 'EXPORTACION'.
  * @param {string|null} [filtros.desde]        'YYYY-MM-DD'
  * @param {string|null} [filtros.hasta]        'YYYY-MM-DD'
  * @param {number} [filtros.pagina]
@@ -92,6 +98,7 @@ export async function listar(filtros = {}) {
     puertoOrigenId = null,
     puertoDestinoId = null,
     busqueda = null,
+    tipoOperacion = null,
     desde = null,
     hasta = null,
     pagina = 1,
@@ -116,13 +123,34 @@ export async function listar(filtros = {}) {
     condiciones.push(`c.puerto_destino_id = $${valores.length + 1}`);
     valores.push(puertoDestinoId);
   }
+  if (tipoOperacion !== null) {
+    condiciones.push(`c.tipo_operacion = $${valores.length + 1}`);
+    valores.push(tipoOperacion);
+  }
   if (busqueda) {
     // ILIKE, no LIKE: en PostgreSQL LIKE es sensible a mayusculas.
-    const patron = `%${busqueda}%`;
-    condiciones.push(
-      `(po.nombre ILIKE $${valores.length + 1} OR pd.nombre ILIKE $${valores.length + 2})`,
-    );
-    valores.push(patron, patron);
+    //
+    // La busqueda acepta tres cosas: el nombre del puerto de origen o de
+    // destino, el numero de referencia correlativo ("193", "#193" o
+    // "COT-0193") y el prefijo de texto de la referencia ("COT-"). El
+    // numero se separa ANTES de consultar, asi que la busqueda por
+    // referencia es un filtro exacto y no un ILIKE sobre texto.
+    const texto = String(busqueda).trim();
+    const patron = `%${texto}%`;
+    const base = valores.length;
+
+    const soloNumero = texto.replace(/^#/, '').replace(/^COT-/i, '');
+    const esReferencia = /^\d+$/.test(soloNumero);
+
+    if (esReferencia) {
+      condiciones.push(`c.id = $${base + 1}`);
+      valores.push(Number(soloNumero));
+    } else {
+      condiciones.push(
+        `(po.nombre ILIKE $${base + 1} OR pd.nombre ILIKE $${base + 2} OR c.id::text ILIKE $${base + 3})`,
+      );
+      valores.push(patron, patron, patron);
+    }
   }
   if (desde) {
     condiciones.push(`CAST(c.fecha_creacion AS DATE) >= $${valores.length + 1}::date`);
@@ -213,16 +241,25 @@ export async function eliminar(id) {
  * que en el listado del historial. Sin filtro (`usuarioId = null`) las metricas
  * son las de toda la organizacion, que es lo que corresponde a Jefatura.
  *
+ * El filtro por tipo de operacion tambien es opcional: permite ver las
+ * metricas de importacion y de exportacion por separado.
+ *
  * @param {number|null} usuarioId - id del usuario a aislar, o null para el total general.
+ * @param {string|null} tipoOperacion - 'IMPORTACION' | 'EXPORTACION', o null.
  * @returns {Promise<object>} Metricas agregadas.
  */
-export async function resumen(usuarioId = null) {
+export async function resumen(usuarioId = null, tipoOperacion = null) {
   const valores = [];
   const condiciones = [];
 
   if (usuarioId !== null && usuarioId !== undefined) {
-    condiciones.push('usuario_id = $1');
+    condiciones.push(`usuario_id = $${valores.length + 1}`);
     valores.push(usuarioId);
+  }
+
+  if (tipoOperacion !== null && tipoOperacion !== undefined) {
+    condiciones.push(`tipo_operacion = $${valores.length + 1}`);
+    valores.push(tipoOperacion);
   }
 
   const where = condiciones.length > 0 ? `WHERE ${condiciones.join(' AND ')}` : '';

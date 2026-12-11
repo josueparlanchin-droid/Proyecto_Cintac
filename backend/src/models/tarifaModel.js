@@ -9,6 +9,7 @@
  */
 
 import { queryOne, queryAll, query } from '../config/db.js';
+import { TIPO_OPERACION_DEFAULT } from '../utils/constantes.js';
 
 /**
  * Busca la tarifa aplicable a una ruta.
@@ -27,23 +28,28 @@ import { queryOne, queryAll, query } from '../config/db.js';
  * El respaldo a '40' NO aplica a un pedido de 20 pies: usar la tarifa de
  * un contenedor de 40 para cotizar uno de 20 seria un precio incorrecto.
  *
+ * La operacion (IMPORTACION / EXPORTACION) tambien es parte de la busqueda:
+ * la misma ruta tiene precio propio para cada sentido comercial.
+ *
  * @param {number} puertoOrigenId
  * @param {number} puertoDestinoId
  * @param {string} tipoContenedor
+ * @param {string} [tipoOperacion]
  * @returns {Promise<object|null>}
  */
-export async function buscarRuta(puertoOrigenId, puertoDestinoId, tipoContenedor) {
+export async function buscarRuta(puertoOrigenId, puertoDestinoId, tipoContenedor, tipoOperacion = TIPO_OPERACION_DEFAULT) {
   return queryOne(
     `SELECT * FROM tarifas_flete
      WHERE puerto_origen_id = $1
-        AND puerto_destino_id = $2
-        AND (
-          tipo_contenedor = $3
-          OR ($3 IN ('40HC', '40RF') AND tipo_contenedor = '40')
-        )
+       AND puerto_destino_id = $2
+       AND tipo_operacion = $4
+       AND (
+         tipo_contenedor = $3
+         OR ($3 IN ('40HC', '40RF') AND tipo_contenedor = '40')
+       )
      ORDER BY CASE WHEN tipo_contenedor = $3 THEN 1 ELSE 2 END
      LIMIT 1`,
-    [puertoOrigenId, puertoDestinoId, tipoContenedor],
+    [puertoOrigenId, puertoDestinoId, tipoContenedor, tipoOperacion],
   );
 }
 
@@ -56,24 +62,27 @@ export async function buscarRuta(puertoOrigenId, puertoDestinoId, tipoContenedor
  *
  * @param {number} puertoOrigenId
  * @param {number} puertoDestinoId
+ * @param {string} [tipoOperacion]
  * @returns {Promise<object[]>}
  */
-export async function listarPorRuta(puertoOrigenId, puertoDestinoId) {
+export async function listarPorRuta(puertoOrigenId, puertoDestinoId, tipoOperacion = TIPO_OPERACION_DEFAULT) {
   return queryAll(
     `SELECT * FROM tarifas_flete
      WHERE puerto_origen_id = $1
        AND puerto_destino_id = $2
+       AND tipo_operacion = $3
      ORDER BY tipo_contenedor`,
-    [puertoOrigenId, puertoDestinoId],
+    [puertoOrigenId, puertoDestinoId, tipoOperacion],
   );
 }
 
 /**
+ * @param {string} [tipoOperacion] - Si se informa, solo las tarifas de esa operacion.
  * @returns {Promise<object[]>} Todas las tarifas con los nombres de sus puertos.
  */
-export async function listar() {
-  return queryAll(`
-    SELECT t.*,
+export async function listar(tipoOperacion = null) {
+  return queryAll(
+    `SELECT t.*,
            po.nombre AS origen_nombre,
            po.pais_origen AS origen_pais,
            po.region   AS origen_region,
@@ -82,11 +91,13 @@ export async function listar() {
            pd.pais_origen AS destino_pais,
            pd.region   AS destino_region,
            pd.codigo   AS destino_codigo
-    FROM tarifas_flete t
-    JOIN puertos po ON po.id = t.puerto_origen_id
-    JOIN puertos pd ON pd.id = t.puerto_destino_id
-    ORDER BY po.region, po.nombre, pd.nombre, t.tipo_contenedor
-  `);
+     FROM tarifas_flete t
+     JOIN puertos po ON po.id = t.puerto_origen_id
+     JOIN puertos pd ON pd.id = t.puerto_destino_id
+     ${tipoOperacion ? 'WHERE t.tipo_operacion = $1' : ''}
+     ORDER BY t.tipo_operacion, po.region, po.nombre, pd.nombre, t.tipo_contenedor`,
+    tipoOperacion ? [tipoOperacion] : [],
+  );
 }
 
 /**
@@ -119,9 +130,10 @@ export async function buscarPorId(id) {
 export async function guardar(tarifa) {
   const resultado = await query(
     `INSERT INTO tarifas_flete
-       (puerto_origen_id, puerto_destino_id, tipo_contenedor, precio_usd, dias_viaje_base, capacidad_max_tn)
-     VALUES ($1, $2, $3, $4, $5, $6)
-     ON CONFLICT (puerto_origen_id, puerto_destino_id, tipo_contenedor) DO UPDATE SET
+       (puerto_origen_id, puerto_destino_id, tipo_contenedor, tipo_operacion,
+        precio_usd, dias_viaje_base, capacidad_max_tn)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ON CONFLICT (puerto_origen_id, puerto_destino_id, tipo_contenedor, tipo_operacion) DO UPDATE SET
        precio_usd = excluded.precio_usd,
        dias_viaje_base = excluded.dias_viaje_base,
        capacidad_max_tn = excluded.capacidad_max_tn,
@@ -131,6 +143,7 @@ export async function guardar(tarifa) {
       tarifa.puerto_origen_id,
       tarifa.puerto_destino_id,
       tarifa.tipo_contenedor,
+      tarifa.tipo_operacion ?? TIPO_OPERACION_DEFAULT,
       tarifa.precio_usd,
       tarifa.dias_viaje_base,
       tarifa.capacidad_max_tn,

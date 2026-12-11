@@ -144,3 +144,36 @@ export const ROLES = {
   ADMIN_COMEX: 'Jefatura Comex',
   ANALISTA: 'Analista Comex',
 };
+
+/**
+ * Numero de referencia correlativo de una cotizacion.
+ *
+ * Se deriva del id de la fila, que ya es correlativo en la base. Un solo
+ * formato en toda la aplicacion (tabla, mensajes y PDF): antes convivian
+ * "N.123" en los encabezados y "#123" en las celdas.
+ *
+ * @param {number|string|null} id
+ * @returns {string} `COT-0193` o `COT-SIM` si no hay id (simulacion).
+ */
+export function formatearReferencia(id) {
+  const numero = Number(id);
+  if (!Number.isFinite(numero) || numero <= 0) return 'COT-SIM';
+  return `COT-${String(numero).padStart(4, '0')}`;
+}
+
+/** Tipos de operacion comercial y su etiqueta legible. */
+export const TIPOS_OPERACION = ['IMPORTACION', 'EXPORTACION'];
+
+export const ETIQUETA_OPERACION = {
+  IMPORTACION: 'Importacion',
+  EXPORTACION: 'Exportacion',
+};
+
+/**
+ * Variante de la insignia segun el tipo de operacion.
+ *
+ * Devuelve el NOMBRE de la variante (sin el prefijo `insignia--`), porque es
+ * lo que espera el componente `Insignia`, que arma la clase completa.
+ */
+export const claseOperacion = (operacion) =>
+  operacion === 'EXPORTACION' ? 'exportacion' : 'importacion';

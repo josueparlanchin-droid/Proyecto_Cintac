@@ -9,7 +9,16 @@
  */
 
 import { Stat, Insignia } from './Comunes';
-import { formatearUSD, formatearPeso, formatearToneladas, formatearEntero, claseRegion } from '../utils/formato';
+import {
+  formatearUSD,
+  formatearPeso,
+  formatearToneladas,
+  formatearEntero,
+  formatearReferencia,
+  claseRegion,
+  claseOperacion,
+  ETIQUETA_OPERACION,
+} from '../utils/formato';
 
 /**
  * Dibuja un contenedor por cada unidad requerida.
@@ -111,6 +120,8 @@ export default function PanelResultados({ resultado, calculando, contingencia, o
     valor_mercaderia_usd: valorMercaderia,
     precio_contenedor_usd: precioContenedor,
     costo_flete_usd: costoFlete,
+    costo_flete_local: costoFleteLocal,
+    gastos_puerto: gastosPuerto,
     seguro_usd: seguro,
     valor_cif_usd: valorCif,
     impuesto_19_cif_usd: impuesto,
@@ -119,18 +130,24 @@ export default function PanelResultados({ resultado, calculando, contingencia, o
     dias_contingencia: diasContingencia,
     dias_transito: diasTransito,
     cotizacion_id: cotizacionId,
+    tipo_operacion: tipoOperacion,
     parametros,
   } = resultado;
 
   // El valor de la carga puede no haber sido informado.
   const tieneValorCarga = valorMercaderia !== null && valorMercaderia !== undefined;
 
+  // En una exportacion el valor de la mercaderia es informativo: no suma al
+  // total y no hay CIF, seguro ni impuesto de importacion.
+  const esImportacion = tipoOperacion !== 'EXPORTACION';
+  const hayCostosLocales = Number(costoFleteLocal) > 0 || Number(gastosPuerto) > 0;
+
   return (
     <section className="tarjeta">
       <div className="tarjeta__encabezado">
         <h2 className="tarjeta__titulo">Resultado de la simulacion</h2>
         {cotizacionId ? (
-          <Insignia variante="admin">Cotizacion N.{cotizacionId}</Insignia>
+          <Insignia variante="admin">Cotizacion {formatearReferencia(cotizacionId)}</Insignia>
         ) : (
           <Insignia variante="neutro">Simulacion sin registro</Insignia>
         )}
@@ -151,6 +168,12 @@ export default function PanelResultados({ resultado, calculando, contingencia, o
             <Insignia variante={claseRegion(destino.region).replace('insignia--', '')}>{destino.codigo}</Insignia>
             <span className="ruta__nombre" style={{ marginTop: '0.3rem' }}>{destino.nombre}</span>
             <span className="ruta__pais">{destino.pais}</span>
+          </div>
+
+          <div className="ruta__operacion">
+            <Insignia variante={claseOperacion(tipoOperacion)}>
+                {ETIQUETA_OPERACION[tipoOperacion] ?? 'Importacion'}
+            </Insignia>
           </div>
         </div>
 
@@ -270,8 +293,14 @@ export default function PanelResultados({ resultado, calculando, contingencia, o
         <div className="desglose">
           <div className="desglose__fila">
             <span className="desglose__etiqueta">
-              Valor de la mercaderia (FOB)
-              {!tieneValorCarga && <span className="desglose__sub">No informado</span>}
+              {esImportacion ? 'Valor de la mercaderia (FOB)' : 'Valor de la mercaderia exportada (FOB)'}
+              <span className="desglose__sub">
+                {!tieneValorCarga
+                  ? 'No informado'
+                  : esImportacion
+                    ? 'Suma al costo total'
+                    : 'Informativo: no suma al costo total'}
+              </span>
             </span>
             <span className="desglose__valor">
               {tieneValorCarga ? formatearUSD(valorMercaderia) : 'No informado'}
@@ -288,43 +317,71 @@ export default function PanelResultados({ resultado, calculando, contingencia, o
 
           <div className="desglose__fila">
             <span className="desglose__etiqueta">
-              Seguro de carga
+              Flete local (opcional)
               <span className="desglose__sub">
-                {tieneValorCarga
-                  ? '1,0% sobre el valor de la mercaderia'
-                  : 'No aplica sin valor de carga informado'}
+                {hayCostosLocales ? 'Traslado inland hasta el puerto' : 'No informado (0)'}
               </span>
             </span>
-            <span className="desglose__valor">{formatearUSD(seguro)}</span>
-          </div>
-
-          <div className="desglose__fila desglose__fila--destacada">
-            <span className="desglose__etiqueta">
-              Valor CIF (base imponible)
-              <span className="desglose__sub">
-                {tieneValorCarga ? 'Mercaderia + flete + seguro' : 'No aplica sin valor de carga informado'}
-              </span>
-            </span>
-            <span className="desglose__valor">{formatearUSD(valorCif)}</span>
+            <span className="desglose__valor">{formatearUSD(costoFleteLocal)}</span>
           </div>
 
           <div className="desglose__fila">
             <span className="desglose__etiqueta">
-              Impuesto ad valorem 19%
+              Gastos en puerto (opcional)
               <span className="desglose__sub">
-                {tieneValorCarga
-                  ? `19% sobre ${formatearUSD(valorCif)} (informativo)`
-                  : 'No aplica sin valor de carga informado'}
+                {hayCostosLocales ? 'Handling y gastos portuarios' : 'No informado (0)'}
               </span>
             </span>
-            <span className="desglose__valor" style={{ color: 'var(--naranjo)' }}>{formatearUSD(impuesto)}</span>
+            <span className="desglose__valor">{formatearUSD(gastosPuerto)}</span>
           </div>
+
+          {esImportacion && (
+            <>
+              <div className="desglose__fila">
+                <span className="desglose__etiqueta">
+                  Seguro de carga
+                  <span className="desglose__sub">
+                    {tieneValorCarga
+                      ? '1,0% sobre el valor de la mercaderia'
+                      : 'No aplica sin valor de carga informado'}
+                  </span>
+                </span>
+                <span className="desglose__valor">{formatearUSD(seguro)}</span>
+              </div>
+
+              <div className="desglose__fila desglose__fila--destacada">
+                <span className="desglose__etiqueta">
+                  Valor CIF (base imponible)
+                  <span className="desglose__sub">
+                    {tieneValorCarga
+                      ? 'Mercaderia + flete + costos locales + seguro'
+                      : 'No aplica sin valor de carga informado'}
+                  </span>
+                </span>
+                <span className="desglose__valor">{formatearUSD(valorCif)}</span>
+              </div>
+
+              <div className="desglose__fila">
+                <span className="desglose__etiqueta">
+                  Impuesto ad valorem 19%
+                  <span className="desglose__sub">
+                    {tieneValorCarga
+                      ? `19% sobre ${formatearUSD(valorCif)} (informativo)`
+                      : 'No aplica sin valor de carga informado'}
+                  </span>
+                </span>
+                <span className="desglose__valor" style={{ color: 'var(--naranjo)' }}>{formatearUSD(impuesto)}</span>
+              </div>
+            </>
+          )}
 
           <div className="desglose__fila desglose__fila--total">
             <span className="desglose__etiqueta">
-              Costo total de la importacion
+              Costo total de la {esImportacion ? 'importacion' : 'exportacion'}
               <span className="desglose__sub">
-                {tieneValorCarga ? 'Flete + valor de la carga' : 'Solo flete'}
+                {esImportacion
+                  ? 'Flete + valor de la carga' + (hayCostosLocales ? ' + costos locales' : '')
+                  : 'Flete' + (hayCostosLocales ? ' + costos locales' : '') + ' (el FOB es informativo)'}
               </span>
             </span>
             <span className="desglose__valor">{formatearUSD(costoTotal)}</span>
@@ -360,20 +417,32 @@ export default function PanelResultados({ resultado, calculando, contingencia, o
             toneladas = {formatearPeso(pesoKg)} kg / 1000 = {formatearToneladas(toneladas)} tn<br />
             contenedores = ceil({formatearToneladas(toneladas)} / {capacidadMax ?? parametros?.limite_toneladas_por_contenedor ?? 25}) = {contenedores}<br />
             flete = {contenedores} × {formatearUSD(precioContenedor)} = {formatearUSD(costoFlete)}<br />
-            {tieneValorCarga ? (
-              <>
-                seguro = {formatearUSD(valorMercaderia)} × {(parametros?.tasa_seguro * 100).toFixed(1)}% = {formatearUSD(seguro)}<br />
-                CIF = {formatearUSD(valorMercaderia)} + {formatearUSD(costoFlete)} + {formatearUSD(seguro)} = {formatearUSD(valorCif)}<br />
-                impuesto = {formatearUSD(valorCif)} × {((parametros?.tasa_impuesto_cif ?? 0.19) * 100).toFixed(0)}% = {formatearUSD(impuesto)} (informativo)<br />
-                total = {formatearUSD(costoFlete)} + {formatearUSD(valorMercaderia)} = {formatearUSD(costoTotal)}<br />
-              </>
+            flete local = {formatearUSD(costoFleteLocal)}<br />
+            gastos en puerto = {formatearUSD(gastosPuerto)}<br />
+            {esImportacion ? (
+              tieneValorCarga ? (
+                <>
+                  seguro = {formatearUSD(valorMercaderia)} × {(parametros?.tasa_seguro * 100).toFixed(1)}% = {formatearUSD(seguro)}<br />
+                  CIF = {formatearUSD(valorMercaderia)} + {formatearUSD(costoFlete)} + {formatearUSD(costoFleteLocal)} + {formatearUSD(gastosPuerto)} + {formatearUSD(seguro)} = {formatearUSD(valorCif)}<br />
+                  impuesto = {formatearUSD(valorCif)} × {((parametros?.tasa_impuesto_cif ?? 0.19) * 100).toFixed(0)}% = {formatearUSD(impuesto)} (informativo)<br />
+                  total = {formatearUSD(costoFlete)} + {formatearUSD(valorMercaderia)} + {formatearUSD(costoFleteLocal)} + {formatearUSD(gastosPuerto)} = {formatearUSD(costoTotal)}<br />
+                </>
+              ) : (
+                <>
+                  valor de la carga = no informado<br />
+                  seguro = 0 (sin valor de carga)<br />
+                  CIF = no aplica<br />
+                  impuesto = 0 (sin valor de carga)<br />
+                  total = {formatearUSD(costoFlete)} + 0 + {formatearUSD(costoFleteLocal)} + {formatearUSD(gastosPuerto)} = {formatearUSD(costoTotal)}<br />
+                </>
+              )
             ) : (
               <>
-                valor de la carga = no informado<br />
-                seguro = 0 (sin valor de carga)<br />
-                CIF = no aplica<br />
-                impuesto = 0 (sin valor de carga)<br />
-                total = {formatearUSD(costoFlete)} + 0 = {formatearUSD(costoTotal)}<br />
+                valor de la carga = {tieneValorCarga ? formatearUSD(valorMercaderia) : 'no informado'} (informativo, no suma)<br />
+                seguro = no aplica en exportacion<br />
+                CIF = no aplica en exportacion<br />
+                impuesto = no aplica en exportacion<br />
+                total = {formatearUSD(costoFlete)} + {formatearUSD(costoFleteLocal)} + {formatearUSD(gastosPuerto)} = {formatearUSD(costoTotal)}<br />
               </>
             )}
             transito = {diasBase} + {diasContingencia} = {diasTransito} dias

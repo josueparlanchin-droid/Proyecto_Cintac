@@ -889,6 +889,10 @@ select.control {
 .insignia--chile { background: #fdf0dc; color: #8a5200; border-color: #f2d9ae; }
 .insignia--neutro { background: var(--blanco-hueso); color: var(--gris-claro); border-color: var(--borde); }
 
+/* Tipo de operacion comercial */
+.insignia--importacion { background: #fdecea; color: #a33224; border-color: #f5c6c0; }
+.insignia--exportacion { background: #e8eefb; color: #1f4788; border-color: #c3d3f2; }
+
 /* ==================================================================
    RUTA (origen -> destino)
    ================================================================== */
@@ -1512,4 +1516,106 @@ select.control {
 .puerto-tarjeta-movil__acciones button {
   flex: 1;
   justify-content: center;
+}
+/* ==================================================================
+   NOTA TECNICA (limites de contenedor y de buque)
+   ================================================================== */
+.nota-tecnica {
+  padding: var(--esp-4);
+  border: 1px dashed var(--borde-fuerte);
+  border-radius: var(--radio);
+  background: var(--blanco-hueso);
+  font-size: var(--texto-xs);
+  color: var(--gris-medio);
+  line-height: 1.6;
+}
+
+.nota-tecnica strong {
+  display: block;
+  color: var(--gris-oscuro);
+  font-size: var(--texto-sm);
+  margin-bottom: var(--esp-2);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.nota-tecnica ul {
+  margin: 0;
+  padding-left: 1.1rem;
+  list-style: disc;
+}
+
+.nota-tecnica__pie {
+  margin: var(--esp-2) 0 0;
+  color: var(--gris-claro);
+}
+
+/* ==================================================================
+   IMPACTO OPERACIONAL (grafico comparativo de tiempo)
+   Usa la paleta Cintac oficial: #E8541E y #1C1917.
+   ================================================================== */
+.impacto__intro {
+  margin: 0 0 var(--esp-4);
+  font-size: var(--texto-sm);
+  color: var(--gris-medio);
+  line-height: 1.5;
+}
+
+.impacto__fila {
+  display: grid;
+  grid-template-columns: 150px 1fr 90px;
+  align-items: center;
+  gap: var(--esp-3);
+  margin-bottom: var(--esp-3);
+}
+
+.impacto__etiqueta {
+  font-size: var(--texto-sm);
+  font-weight: 650;
+  color: var(--gris-medio);
+}
+
+.impacto__pista {
+  background: var(--blanco-hueso);
+  border-radius: var(--radio-sm);
+  height: 22px;
+  overflow: hidden;
+}
+
+.impacto__barra {
+  height: 100%;
+  border-radius: var(--radio-sm);
+  min-width: 8px;
+}
+
+.impacto__barra--manual { background: var(--cintac-piedra); }
+.impacto__barra--sistema { background: var(--cintac-naranja); }
+
+.impacto__valor {
+  font-size: var(--texto-sm);
+  color: var(--gris-oscuro);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.impacto__pie {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--esp-6);
+  margin-top: var(--esp-4);
+  padding-top: var(--esp-4);
+  border-top: 1px dashed var(--borde);
+}
+
+.impacto__cifra {
+  display: block;
+  font-size: var(--texto-xl);
+  font-weight: 800;
+  color: var(--cintac-naranja);
+  line-height: 1.1;
+}
+
+.impacto__cifra-label {
+  font-size: var(--texto-xs);
+  color: var(--gris-claro);
 }

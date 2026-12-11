@@ -20,11 +20,23 @@ import {
   formatearToneladas,
   formatearEntero,
   formatearFechaHora,
+  formatearReferencia,
   tiempoRelativo,
   claseRegion,
+  claseOperacion,
+  ETIQUETA_OPERACION,
 } from '../utils/formato';
 
 const POR_PAGINA = 10;
+
+/** Filtros vacios: se declaran una sola vez para no duplicarlos. */
+const FILTROS_VACIOS = {
+  puerto_origen_id: '',
+  busqueda: '',
+  tipo_operacion: '',
+  desde: '',
+  hasta: '',
+};
 
 export default function Historial() {
   const { usuario, esAdmin } = useAuth();
@@ -37,7 +49,7 @@ export default function Historial() {
   const [puertos, setPuertos] = useState([]);
 
   // --- Filtros ---
-  const [filtros, setFiltros] = useState({ puerto_origen_id: '', busqueda: '', desde: '', hasta: '' });
+  const [filtros, setFiltros] = useState({ ...FILTROS_VACIOS });
   const [filtrosAplicados, setFiltrosAplicados] = useState({});
   const [pagina, setPagina] = useState(1);
 
@@ -97,8 +109,7 @@ export default function Historial() {
   }
 
   function limpiarFiltros() {
-    const vacio = { puerto_origen_id: '', busqueda: '', desde: '', hasta: '' };
-    setFiltros(vacio);
+    setFiltros({ ...FILTROS_VACIOS });
     setFiltrosAplicados({});
     setPagina(1);
   }
@@ -108,7 +119,7 @@ export default function Historial() {
 
     try {
       await api.eliminarCotizacion(porEliminar.id);
-      setExito(`Cotizacion N.${porEliminar.id} eliminada.`);
+      setExito(`Cotizacion ${formatearReferencia(porEliminar.id)} eliminada.`);
       setPorEliminar(null);
       cargar();
     } catch (fallo) {
@@ -150,6 +161,8 @@ export default function Historial() {
           valor_mercaderia_usd: cotizacion.valor_mercaderia_usd,
           precio_contenedor_usd: cotizacion.precio_contenedor_usd,
           costo_flete_usd: cotizacion.costo_flete_usd,
+          costo_flete_local: cotizacion.costo_flete_local,
+          gastos_puerto: cotizacion.gastos_puerto,
           seguro_usd: cotizacion.seguro_usd,
           valor_cif_usd: cotizacion.valor_cif_usd,
           impuesto_19_cif_usd: cotizacion.impuesto_19_cif_usd,
@@ -159,6 +172,7 @@ export default function Historial() {
           dias_transito: cotizacion.dias_transito,
           cotizacion_id: cotizacion.id,
           fecha_creacion: cotizacion.fecha_creacion,
+          tipo_operacion: cotizacion.tipo_operacion ?? 'IMPORTACION',
           parametros: { limite_toneladas_por_contenedor: cotizacion.capacidad_max_tn },
         },
         usuario,
@@ -202,7 +216,7 @@ export default function Historial() {
           <div className="stat stat--acento">
             <div className="stat__etiqueta">Cotizaciones</div>
             <div className="stat__valor">{formatearEntero(metricas.total_cotizaciones)}</div>
-            <div className="stat__detalle">{esAdmin ? 'De todo el equipo' : 'Solo las suyas'}</div>
+            <div className="stat__detalle">{esAdmin ? 'De todo el equipo' : 'Solo las tuyas'}</div>
           </div>
           <div className="stat stat--info">
             <div className="stat__etiqueta">Toneladas totales</div>
@@ -220,6 +234,55 @@ export default function Historial() {
           </div>
         </div>
       )}
+
+      {/* ---------------- Impacto operacional ---------------- */}
+      {esAdmin && (
+        <section className="tarjeta impacto" style={{ marginBottom: 'var(--esp-5)' }}>
+          <div className="tarjeta__encabezado">
+            <h2 className="tarjeta__titulo">Impacto operacional</h2>
+            <span className="insignia insignia--neutro">45 cotizaciones al mes</span>
+          </div>
+
+          <div className="tarjeta__cuerpo">
+            <p className="impacto__intro">
+              Tiempo dedicado a cotizar cada operacion: en el proceso manual (consulta de
+              planillas y recalculo) frente a la simulacion automatica del sistema.
+            </p>
+
+            <div className="impacto__fila">
+              <span className="impacto__etiqueta">Proceso manual</span>
+              <div className="impacto__pista">
+                <div className="impacto__barra impacto__barra--manual" style={{ width: '100%' }} />
+              </div>
+              <strong className="impacto__valor">15 min</strong>
+            </div>
+
+            <div className="impacto__fila">
+              <span className="impacto__etiqueta">Sistema CINTAC</span>
+              <div className="impacto__pista">
+                <div className="impacto__barra impacto__barra--sistema" style={{ width: '6.6%' }} />
+              </div>
+              <strong className="impacto__valor">&lt; 1 min</strong>
+            </div>
+
+            <div className="impacto__pie">
+              <div>
+                <span className="impacto__cifra">10,5 h</span>
+                <span className="impacto__cifra-label">ahorradas al mes</span>
+              </div>
+              <div>
+                <span className="impacto__cifra">93 %</span>
+                <span className="impacto__cifra-label">menos tiempo por cotizacion</span>
+              </div>
+              <div>
+                <span className="impacto__cifra">45</span>
+                <span className="impacto__cifra-label">cotizaciones al mes</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
 
       {/* ---------------- Tabla ---------------- */}
       <section className="tarjeta">
@@ -245,10 +308,24 @@ export default function Historial() {
               id="f-busqueda"
               type="search"
               className="control"
-              placeholder="Nombre de puerto..."
+              placeholder="Referencia (COT-0193) o nombre de puerto..."
               value={filtros.busqueda}
               onChange={(e) => setFiltros({ ...filtros, busqueda: e.target.value })}
             />
+          </div>
+
+          <div className="campo">
+            <label className="campo__etiqueta" htmlFor="f-operacion">Tipo de operacion</label>
+            <select
+              id="f-operacion"
+              className="control"
+              value={filtros.tipo_operacion}
+              onChange={(e) => setFiltros({ ...filtros, tipo_operacion: e.target.value })}
+            >
+              <option value="">Todas</option>
+              <option value="IMPORTACION">Importacion</option>
+              <option value="EXPORTACION">Exportacion</option>
+            </select>
           </div>
 
           <div className="campo">
@@ -295,8 +372,9 @@ export default function Historial() {
               <table className="tabla">
                 <thead>
                   <tr>
-                    <th>N.</th>
+                    <th>Referencia</th>
                     <th>Fecha</th>
+                    <th>Operacion</th>
                     <th>Ruta</th>
                     <th className="tabla__numero">Peso (kg)</th>
                     <th className="tabla__numero">Toneladas</th>
@@ -312,10 +390,16 @@ export default function Historial() {
                 <tbody>
                   {cotizaciones.map((c) => (
                     <tr key={c.id}>
-                      <td><strong>#{c.id}</strong></td>
+                      <td><strong>{formatearReferencia(c.id)}</strong></td>
 
                       <td title={formatearFechaHora(c.fecha_creacion)}>
                         {tiempoRelativo(c.fecha_creacion)}
+                      </td>
+
+                      <td>
+                        <Insignia variante={claseOperacion(c.tipo_operacion)}>
+                          {ETIQUETA_OPERACION[c.tipo_operacion] ?? 'Importacion'}
+                        </Insignia>
                       </td>
 
                       <td>
@@ -339,7 +423,9 @@ export default function Historial() {
                       </td>
                       <td className="tabla__numero">{formatearUSD(c.costo_flete_usd)}</td>
                       <td className="tabla__numero" style={{ color: 'var(--naranjo)' }}>
-                        {formatearUSD(c.impuesto_19_cif_usd)}
+                        {c.tipo_operacion === 'EXPORTACION'
+                          ? 'No aplica'
+                          : formatearUSD(c.impuesto_19_cif_usd)}
                       </td>
                       <td className="tabla__numero"><strong>{formatearUSD(c.costo_total_usd)}</strong></td>
                       <td className="tabla__numero">

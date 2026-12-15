@@ -12,6 +12,8 @@
  * funcionan de verdad, no solo en teoria.
  */
 
+import * as XLSX from 'xlsx';
+
 const BASE = (process.argv[2] ?? 'http://localhost:4010/api/v1').replace(/\/$/, '');
 
 const USUARIOS = {
@@ -57,7 +59,22 @@ async function comprobar(descripcion, peticion, verificar, opciones = {}) {
   }
 
   const okEstado = respuesta.status === statusEsperado;
-  const okCuerpo = verificar ? verificar(cuerpo) : true;
+
+  // El predicado se evalua dentro de un try: un predicado que lance una
+  // excepcion (por ejemplo, leer `c.datos` en una respuesta de error) es un
+  // fallo de la COMPROBACION, no un motivo para abortar toda la suite. Sin
+  // esta proteccion, un unico test mal escrito deja sin ejecutar todos los
+  // que vienen despues.
+  let okCuerpo = true;
+  if (verificar) {
+    try {
+      okCuerpo = Boolean(verificar(cuerpo));
+    } catch (error) {
+      okCuerpo = false;
+      console.log(`          El predicado lanzo: ${error.message}`);
+    }
+  }
+
   const ok = okEstado && okCuerpo;
 
   if (!ok) fallos += 1;
@@ -579,11 +596,47 @@ async function main() {
 
   const porCodigo = Object.fromEntries(catalogos.datos.origen.concat(catalogos.datos.destino).map((p) => [p.codigo, p.id]));
   const SHA = porCodigo.CNSHA;
-  const VAP = porCodigo.CLVAP;
-  const SAI = porCodigo.CLSAI;
+  const VAP = porCodigo.CLVAP;  const SAI = porCodigo.CLSAI;
   const PECLL = porCodigo.PECLL;
 
-  // ---------------- 4. Motor de calculo ----------------
+  // ---------------- 4. Sincronizacion de los precios de demostracion ----------------
+  // Las comprobaciones del motor de calculo esperan precios concretos
+  // (900 USD, 970 USD, 2450 USD...). Si una corrida anterior quedo a medias,
+  // o si alguien toco la base a mano, la suite fallaria por los DATOS y no
+  // por el codigo. Este paso deja las rutas que usa la suite en su valor
+  // canonico ANTES de comprobarlas, de modo que la suite sea repetible.
+  console.log('\n8b. SINCRONIZACION DE LOS PRECIOS DE DEMOSTRACION');
+
+  const PRECIOS_CANONICOS = [
+    ['CLSAI', 'PECLL', '20', 'IMPORTACION', 900, 5, 23],
+    ['CLSAI', 'PECLL', '40', 'IMPORTACION', 970, 5, 25],
+    ['CLVAP', 'PECLL', '20', 'IMPORTACION', 900, 5, 23],
+    ['CLVAP', 'PECLL', '40', 'IMPORTACION', 970, 5, 25],
+    ['CNSHA', 'CLVAP', '40HC', 'IMPORTACION', 2450, 32, 25],
+    ['CNSHA', 'CLSAI', '40HC', 'IMPORTACION', 2520, 33, 25],
+    ['CLSAV', 'CNTAO', '40HC', 'EXPORTACION', 2800, 34, 25],
+    ['CLVAP', 'CNSHA', '40HC', 'EXPORTACION', 2620, 32, 25],
+  ];
+
+  const csvCanonico = [
+    'puerto_origen,puerto_destino,tipo_contenedor,tipo_operacion,precio_usd,dias_viaje_base,capacidad_max_tn',
+    ...PRECIOS_CANONICOS.map((f) => f.join(',')),
+  ].join('\n');
+
+  const formDataCanonico = new FormData();
+  formDataCanonico.append('archivo', new Blob([csvCanonico], { type: 'text/csv' }), 'canonico.csv');
+
+  await comprobar(
+    'La suite deja las rutas de demostracion en su valor canonico',
+    pedir('/tarifas/upload', { metodo: 'POST', token: tokenAdmin, cuerpo: formDataCanonico }),
+    (c) => c.datos.omitidas === 0 && c.datos.actualizadas === PRECIOS_CANONICOS.length,
+    {
+      statusEsperado: 201,
+      mostrar: (c) => `${c.datos.actualizadas} rutas sincronizadas, ${c.datos.omitidas} omitidas`,
+    },
+  );
+
+  // ---------------- 5. Motor de calculo ----------------
   console.log('\n9. MOTOR DE CALCULO (20 pies: 23 tn | 40 pies: 25 tn)');
 
   const casos = [
@@ -1679,6 +1732,176 @@ async function main() {
       c.datos.every((t) => t.tipo_operacion === 'EXPORTACION') &&
       c.datos.some((t) => t.origen_codigo === 'CLSAV' && t.destino_codigo === 'CNTAO'),
     { mostrar: (c) => `${c.datos.length} tarifas de exportacion` },
+  );
+
+  // ---------------- Archivo .xlsx real ----------------
+  // La carga masiva acepta .xlsx y .csv. Aqui se genera un libro de Excel
+  // DE VERDAD (con la libreria `xlsx`, la misma que usa el backend) y se sube
+  // por el endpoint, para comprobar que el parser lee las siete columnas,
+  // incluida `tipo_operacion`, y no solo archivos de texto plano.
+  const construirXlsx = (filas) => {
+    const libro = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      libro,
+      XLSX.utils.aoa_to_sheet([
+        [
+          'puerto_origen',
+          'puerto_destino',
+          'tipo_contenedor',
+          'tipo_operacion',
+          'precio_usd',
+          'dias_viaje_base',
+          'capacidad_max_tn',
+        ],
+        ...filas,
+      ]),
+      'Tarifas',
+    );
+    return XLSX.write(libro, { type: 'buffer', bookType: 'xlsx' });
+  };
+
+  const bufferXlsx = construirXlsx([
+    ['CLSAI', 'PECLL', '20', 'IMPORTACION', 905, 5, 23],
+    ['CLSAV', 'CNTAO', '40HC', 'EXPORTACION', 2810, 34, 25],
+  ]);
+
+  const formDataXlsx = new FormData();
+  formDataXlsx.append(
+    'archivo',
+    new Blob([bufferXlsx], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }),
+    'planilla.xlsx',
+  );
+
+  await comprobar(
+    'POST /tarifas/upload procesa un archivo .xlsx real',
+    pedir('/tarifas/upload', { metodo: 'POST', token: tokenAdmin, cuerpo: formDataXlsx }),
+    (c) => c.datos.procesadas === 2 && c.datos.omitidas === 0 && c.datos.errores.length === 0,
+    {
+      statusEsperado: 201,
+      mostrar: (c) =>
+        `${c.datos.insertadas} nuevas, ${c.datos.actualizadas} actualizadas, ${c.datos.omitidas} omitidas ` +
+        `(${bufferXlsx.length} bytes)`,
+    },
+  );
+
+  await comprobar(
+    'El .xlsx conserva precio, dias, capacidad y tipo de operacion',
+    pedir('/tarifas', { token: tokenAdmin }),
+    (c) => {
+      const importacion = c.datos.find(
+        (t) =>
+          t.origen_codigo === 'CLSAI' &&
+          t.destino_codigo === 'PECLL' &&
+          t.tipo_contenedor === '20' &&
+          t.tipo_operacion === 'IMPORTACION',
+      );
+      const exportacion = c.datos.find(
+        (t) =>
+          t.origen_codigo === 'CLSAV' &&
+          t.destino_codigo === 'CNTAO' &&
+          t.tipo_contenedor === '40HC' &&
+          t.tipo_operacion === 'EXPORTACION',
+      );
+
+      return (
+        importacion?.precio_usd === 905 &&
+        importacion?.dias_viaje_base === 5 &&
+        importacion?.capacidad_max_tn === 23 &&
+        exportacion?.precio_usd === 2810 &&
+        exportacion?.dias_viaje_base === 34 &&
+        exportacion?.capacidad_max_tn === 25
+      );
+    },
+    {
+      mostrar: (c) => {
+        const fila = c.datos.find(
+          (t) => t.origen_codigo === 'CLSAI' && t.destino_codigo === 'PECLL' && t.tipo_contenedor === '20',
+        );
+        return `CLSAI->PECLL 20: USD ${fila?.precio_usd}, ${fila?.dias_viaje_base} dias, ${fila?.capacidad_max_tn} tn, ${fila?.tipo_operacion}`;
+      },
+    },
+  );
+
+  // Un .xlsx con una operacion invalida: la fila se omite y se informa el
+  // motivo, sin abortar la carga completa. Aqui la fila invalida convive con
+  // una valida, asi que la carga se confirma (201) y el resumen dice que se
+  // omitio una.
+  const formDataXlsxInvalida = new FormData();
+  formDataXlsxInvalida.append(
+    'archivo',
+    new Blob(
+      [
+        construirXlsx([
+          ['CLSAI', 'PECLL', '20', 'IMPORTACION', 900, 5, 23],
+          ['CLVAP', 'CNSHA', '40HC', 'TRANSITO', 2620, 32, 25],
+        ]),
+      ],
+      { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+    ),
+    'planilla_mixta.xlsx',
+  );
+
+  await comprobar(
+    'POST /tarifas/upload omite la fila de un .xlsx con operacion invalida',
+    pedir('/tarifas/upload', { metodo: 'POST', token: tokenAdmin, cuerpo: formDataXlsxInvalida }),
+    (c) =>
+      c.datos?.omitidas === 1 &&
+      c.datos?.errores?.length === 1 &&
+      /tipo_operacion invalido/i.test(c.datos.errores[0].motivo),
+    {
+      statusEsperado: 201,
+      mostrar: (c) =>
+        `${c.datos.omitidas} omitida(s): ${c.datos.errores[0]?.motivo ?? ''}`,
+    },
+  );
+
+  // Si NINGUNA fila sirve, la API responde 400 con el detalle de cada fila:
+  // la planilla no se aplica y el motivo queda a la vista.
+  const formDataTodoInvalido = new FormData();
+  formDataTodoInvalido.append(
+    'archivo',
+    new Blob([construirXlsx([['CLVAP', 'CNSHA', '40HC', 'TRANSITO', 2620, 32, 25]])], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }),
+    'planilla_invalida.xlsx',
+  );
+
+  await comprobar(
+    'POST /tarifas/upload con todas las filas invalidas -> 400 con el motivo por fila',
+    pedir('/tarifas/upload', { metodo: 'POST', token: tokenAdmin, cuerpo: formDataTodoInvalido }),
+    (c) =>
+      c.error?.codigo === 'PLANILLA_SIN_FILAS_VALIDAS' &&
+      Array.isArray(c.error?.detalle) &&
+      c.error.detalle.length === 1 &&
+      /tipo_operacion invalido/i.test(c.error.detalle[0].motivo),
+    {
+      statusEsperado: 400,
+      mostrar: (c) => `${c.error.codigo}: ${c.error.detalle?.[0]?.motivo ?? ''}`,
+    },
+  );
+
+  // Se restauran los precios de demostracion alterados por la prueba.
+  const formDataRestaurar = new FormData();
+  formDataRestaurar.append(
+    'archivo',
+    new Blob(
+      [
+        'puerto_origen,puerto_destino,tipo_contenedor,tipo_operacion,precio_usd,dias_viaje_base,capacidad_max_tn\n' +
+          'CLSAI,PECLL,20,IMPORTACION,900,5,23\n' +
+          'CLSAV,CNTAO,40HC,EXPORTACION,2800,34,25',
+      ],
+      { type: 'text/csv' },
+    ),
+    'restaurar.csv',
+  );
+
+  await comprobar(
+    'La suite restaura los precios de demostracion',
+    pedir('/tarifas/upload', { metodo: 'POST', token: tokenAdmin, cuerpo: formDataRestaurar }),
+    (c) => c.datos.omitidas === 0,
+    { statusEsperado: 201 },
   );
 
   const formDataMismoPuerto = new FormData();

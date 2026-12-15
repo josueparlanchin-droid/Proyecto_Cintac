@@ -16,10 +16,11 @@
  */
 
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createConnection } from 'node:net';
+import * as XLSX from 'xlsx';
 
 const FRONTEND = 'http://localhost:5173';
 const API = 'http://localhost:4010';
@@ -453,6 +454,221 @@ async function main() {
 
     const hayCargador = await evaluar(`document.querySelector('.cargador') !== null`);
     comprobar('La tabla de tarifas deja de mostrar el indicador de carga', hayCargador === false);
+
+    // ---------------- CARGA MASIVA DE PLANILLA ----------------
+    // Se sube un archivo .xlsx REAL por el input de archivos, con el mismo
+    // mecanismo que usa la persona usuaria (DOM.setFileInputFiles adjunta el
+    // archivo al input y el navegador lo sube con el formulario).
+    //
+    // Esta comprobacion existe porque el flujo estaba roto: el formulario
+    // leia `evento.target.files`, pero el evento de `submit` es del
+    // FORMULARIO, que no tiene `.files`. El archivo nunca llegaba al
+    // servidor y la pantalla no mostraba nada visible: ni error, ni spinner,
+    // ni resultado.
+    const crearPlanilla = (filas, nombreArchivo) => {
+      const libro = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(
+        libro,
+        XLSX.utils.aoa_to_sheet([
+          [
+            'puerto_origen',
+            'puerto_destino',
+            'tipo_contenedor',
+            'tipo_operacion',
+            'precio_usd',
+            'dias_viaje_base',
+            'capacidad_max_tn',
+          ],
+          ...filas,
+        ]),
+        'Tarifas',
+      );
+      const ruta = join(tmpdir(), nombreArchivo);
+      writeFileSync(ruta, XLSX.write(libro, { type: 'buffer', bookType: 'xlsx' }));
+      return ruta;
+    };
+
+    /** Adjunta un archivo al input #archivo y pulsa "Procesar planilla". */
+    const procesarPlanilla = async (rutaArchivo) => {
+      await enviar('DOM.enable');
+
+      // Se espera a que la aplicacion este quieta: mientras dura una carga
+      // (y la recarga posterior de la tabla) el boton dice "Procesando
+      // planilla...". Adjuntar el archivo antes de tiempo seria borrado por
+      // la carga anterior al terminar.
+      for (let intento = 0; intento < 100; intento += 1) {
+        const listo = await evaluar(`
+          (() => {
+            const boton = [...document.querySelectorAll('button')].find(b => b.textContent.includes('Procesar planilla'));
+            return Boolean(boton) && !boton.disabled;
+          })()
+        `);
+        if (listo) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+
+      // Se adjunta el archivo por REFERENCIA AL OBJETO y no por nodeId: si la
+      // tabla se re-renderiza entre la consulta y el comando, el nodeId
+      // quedaria apuntando a un nodo desligado del documento y el archivo se
+      // adjuntaria en la nada (el sintoma: "seleccione un archivo" aunque la
+      // suite lo habia adjuntado).
+      const referencia = await enviar('Runtime.evaluate', {
+        expression: `document.getElementById('archivo')`,
+        returnByValue: false,
+      });
+
+      const objectId = referencia?.result?.objectId;
+      if (!objectId) return { adjunto: false };
+
+      await enviar('DOM.setFileInputFiles', { files: [rutaArchivo], objectId });
+
+      const archivosAdjuntos = await evaluar(`document.getElementById('archivo')?.files?.length ?? 0`);
+      if (Number(archivosAdjuntos) === 0) return { adjunto: false };
+
+      // Se cierra cualquier alerta anterior: si no, el vigilante de abajo
+      // podria leer el mensaje de la carga previa y creer que esta ya termino.
+      await evaluar(`
+        (() => {
+          const cerrar = document.querySelector('.alerta button[aria-label="Cerrar mensaje"]');
+          if (cerrar) cerrar.click();
+          return true;
+        })()
+      `);
+      await new Promise((r) => setTimeout(r, 150));
+
+
+      // Se pulsa el boton y se vigila la pantalla: el estado de carga debe
+      // aparecer y, al terminar, una alerta debe decir cuantas rutas se
+      // procesaron.
+      await evaluar(`
+        (() => {
+          const boton = [...document.querySelectorAll('button')].find(b => b.textContent.includes('Procesar planilla'));
+          boton?.click();
+          return true;
+        })()
+      `);
+
+      let vioCargando = false;
+      let alerta = null;
+
+      for (let intento = 0; intento < 120; intento += 1) {
+        const estado = await evaluar(`
+          (() => {
+            const boton = [...document.querySelectorAll('button')].find(b => b.textContent.includes('Procesando') || b.textContent.includes('Procesar planilla'));
+            const caja = document.querySelector('.alerta--exito, .alerta--advertencia, .alerta--error');
+            return {
+              boton: boton?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+              alerta: caja ? caja.innerText.replace(/\\s+/g, ' ').trim() : '',
+            };
+          })()
+        `);
+
+        if ((estado?.boton ?? '').includes('Procesando')) vioCargando = true;
+        if (estado?.alerta) {
+          alerta = estado.alerta;
+          break;
+        }
+
+        await new Promise((r) => setTimeout(r, 25));
+      }
+
+      return { adjunto: true, vioCargando, alerta };
+    };
+
+    const rutaPlanilla = crearPlanilla(
+      [
+        ['CLSAI', 'PECLL', '20', 'IMPORTACION', 915, 5, 23],
+        ['CLSAV', 'CNTAO', '40HC', 'EXPORTACION', 2800, 34, 25],
+      ],
+      `cintac-planilla-${Date.now()}.xlsx`,
+    );
+
+    const proceso = await procesarPlanilla(rutaPlanilla);
+
+    comprobar(
+      'El archivo .xlsx se adjunta al formulario de la planilla',
+      proceso?.adjunto === true,
+      `adjunto=${proceso?.adjunto}`,
+    );
+
+    comprobar(
+      'El boton muestra el estado de carga al procesar la planilla',
+      proceso?.vioCargando === true,
+      `estado="${proceso?.vioCargando}"`,
+    );
+
+    comprobar(
+      'La interfaz confirma cuantas rutas se procesaron',
+      /se procesaron 2 rutas/i.test(proceso?.alerta ?? ''),
+      `alerta="${(proceso?.alerta ?? '').slice(0, 120)}"`,
+    );
+
+    // La lista de rutas se recarga sola: el precio nuevo tiene que verse en la
+    // tabla sin que el usuario recargue la pagina. Se espera a que la fila
+    // aparezca, porque durante la recarga la tabla se sustituye por el
+    // indicador de carga.
+    let precioEnTabla = '';
+    for (let intento = 0; intento < 100; intento += 1) {
+      precioEnTabla = await evaluar(`
+        (() => {
+          const fila = [...document.querySelectorAll('.tabla tbody tr')].find(tr => tr.innerText.includes('CLSAI') && tr.innerText.includes('PECLL') && tr.innerText.includes('20'));
+          return fila ? fila.innerText.replace(/\\s+/g, ' ').trim() : '';
+        })()
+      `);
+      if (precioEnTabla) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    comprobar(
+      'La tabla de rutas se recarga sola con el precio importado',
+      /915/.test(precioEnTabla ?? ''),
+      `fila="${(precioEnTabla ?? '').slice(0, 120)}"`,
+    );
+
+    // Se restaura el precio original para no dejar la base de demostracion
+    // alterada por la suite.
+    await procesarPlanilla(
+      crearPlanilla(
+        [['CLSAI', 'PECLL', '20', 'IMPORTACION', 900, 5, 23]],
+        `cintac-planilla-restaurar-${Date.now()}.xlsx`,
+      ),
+    );
+    rmSync(rutaPlanilla, { force: true });
+
+    // Camino de error: una planilla cuya UNICA fila es invalida. La API
+    // responde 400 y la pantalla debe explicar el motivo por fila y dejar el
+    // boton listo para reintentar (no debe quedar el spinner girando).
+    const procesoInvalido = await procesarPlanilla(
+      crearPlanilla(
+        [['CLVAP', 'CNSHA', '40HC', 'TRANSITO', 2620, 32, 25]],
+        `cintac-planilla-invalida-${Date.now()}.xlsx`,
+      ),
+    );
+
+    comprobar(
+      'Una planilla invalida muestra el error detallado por fila',
+      /no se pudo procesar la planilla/i.test(procesoInvalido?.alerta ?? '') &&
+        /tipo_operacion invalido/i.test(procesoInvalido?.alerta ?? ''),
+      `alerta="${(procesoInvalido?.alerta ?? '').slice(0, 140)}"`,
+    );
+
+    let botonListo = null;
+    for (let intento = 0; intento < 100; intento += 1) {
+      botonListo = await evaluar(`
+        (() => {
+          const boton = [...document.querySelectorAll('button')].find(b => b.textContent.includes('Procesar planilla') || b.textContent.includes('Procesando'));
+          return boton ? { texto: boton.textContent.trim(), deshabilitado: boton.disabled } : null;
+        })()
+      `);
+      if (botonListo && !botonListo.deshabilitado && !/Procesando/.test(botonListo.texto)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    comprobar(
+      'El boton vuelve a su estado normal despues de un error',
+      botonListo?.deshabilitado === false && !/Procesando/.test(botonListo?.texto ?? ''),
+      `boton="${JSON.stringify(botonListo)}"`,
+    );
 
     // Se vuelve al cotizador: las secciones siguientes operan sobre esa
     // pantalla, que es adonde redirige el login.

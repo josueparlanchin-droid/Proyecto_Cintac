@@ -84,28 +84,56 @@ export default function Tarifas() {
   }, [cargar]);
 
   // ==================================================================
+  /**
+   * Procesa la planilla subida.
+   *
+   * El archivo se toma del input que esta dentro del formulario, no del
+   * evento: el evento de `submit` es del formulario, y un formulario no
+   * tiene `.files` (solo los input de archivo lo tienen).
+   */
   async function subirArchivo(evento) {
     evento.preventDefault();
 
-    const archivo = evento.target.files?.[0];
-    if (!archivo) return;
+    // Se lee del input del formulario (y no solo del `ref`) porque es
+    // exactamente el archivo que el navegador va a enviar: el `ref` puede
+    // apuntar a un elemento anterior si React vuelve a crear el input.
+    const entrada = evento.target?.querySelector?.('#archivo') ?? entradaArchivo.current;
+    const archivo = entrada?.files?.[0];
 
     setError(null);
     setResultado(null);
+
+    if (!archivo) {
+      setError({
+        mensaje: 'Seleccione un archivo .xlsx, .xls o .csv antes de procesar la planilla.',
+        detalle: null,
+      });
+      return;
+    }
+
+    // El input se vacia EN ESTE MOMENTO, no al terminar la carga: el objeto
+    // File ya esta en memoria y se puede subir igual, y vaciarlo despues
+    // borraria el archivo de una carga que se hubiera lanzado mientras
+    // terminaba la anterior.
+    if (entrada) entrada.value = '';
+
     setSubiendo(true);
 
     try {
       const respuesta = await api.subirTarifas(archivo);
+
       // La API responde el sobre { exito, mensaje, datos }; el resumen de la
       // importacion vive en `datos`, no en la raiz.
-      setResultado(respuesta.datos ?? respuesta);
-      cargar();
+      const resumen = respuesta.datos ?? respuesta;
+      setResultado({ ...resumen, archivo: archivo.name });
+
+      // La lista se recarga DESPUES de importar: si no, la pantalla seguiria
+      // mostrando los precios anteriores y pareceria que la carga no sirvio.
+      await cargar();
     } catch (fallo) {
       setError({ mensaje: fallo.message, detalle: fallo.detalle });
     } finally {
       setSubiendo(false);
-      // Se limpia el input para permitir reenviar el mismo archivo.
-      if (entradaArchivo.current) entradaArchivo.current.value = '';
     }
   }
 
@@ -124,18 +152,45 @@ export default function Tarifas() {
       </div>
 
       {error && (
-        <Alerta tipo="error" titulo="Error en la carga de la planilla" detalle={error.detalle} onCerrar={() => setError(null)}>
+        <Alerta
+          tipo="error"
+          titulo="No se pudo procesar la planilla"
+          detalle={Array.isArray(error.detalle) ? null : error.detalle}
+          onCerrar={() => setError(null)}
+        >
           {error.mensaje}
+
+          {/* Cuando TODAS las filas son invalidas, la API responde 400 con el
+              detalle como lista de filas (no como mapa campo -> mensaje), asi
+              que se lista a mano para que el motivo sea legible. */}
+          {Array.isArray(error.detalle) && error.detalle.length > 0 && (
+            <ul style={{ marginTop: '0.4rem', paddingLeft: '1.1rem', listStyle: 'disc' }}>
+              {error.detalle.slice(0, 20).map((e) => (
+                <li key={`${e.fila}-${e.motivo}`}>
+                  <strong>Fila {e.fila}:</strong> {e.motivo}
+                </li>
+              ))}
+            </ul>
+          )}
         </Alerta>
       )}
 
       {resultado && (
         <Alerta
           tipo={resultado.omitidas > 0 ? 'advertencia' : 'exito'}
-          titulo="Planilla procesada"
+          titulo={
+            resultado.omitidas > 0
+              ? `Se procesaron ${resultado.procesadas} rutas y ${resultado.omitidas} se omitieron`
+              : `Se procesaron ${resultado.procesadas} rutas`
+          }
           onCerrar={() => setResultado(null)}
         >
           {resultado.mensaje}
+          {resultado.archivo && (
+            <div style={{ marginTop: '0.25rem', fontSize: 'var(--texto-xs)', opacity: 0.9 }}>
+              Archivo procesado: <strong>{resultado.archivo}</strong>
+            </div>
+          )}
           <ul style={{ marginTop: '0.4rem', paddingLeft: '1.1rem', listStyle: 'disc' }}>
             <li>Filas leidas: {resultado.procesadas}</li>
             <li>Rutas nuevas: {resultado.insertadas}</li>
@@ -189,8 +244,21 @@ export default function Tarifas() {
               </div>
 
               <button type="submit" className="boton boton--principal boton--bloque" disabled={subiendo}>
-                {subiendo ? <span className="boton__spinner" /> : 'Procesar planilla'}
+                {subiendo ? (
+                  <>
+                    <span className="boton__spinner" />
+                    Procesando planilla...
+                  </>
+                ) : (
+                  'Procesar planilla'
+                )}
               </button>
+
+              {subiendo && (
+                <p className="campo__ayuda" style={{ textAlign: 'center', marginTop: 'var(--esp-2)' }}>
+                  Leyendo la planilla y validando cada fila. No cierre la pagina.
+                </p>
+              )}
             </form>
 
             <div

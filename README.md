@@ -367,6 +367,29 @@ Chile → Callao y Chile → destino exterior (exportación). Las filas inválid
 omiten y se informan al usuario en lugar de abortar toda la carga. Hay una
 plantilla descargable en `frontend/public/plantilla-tarifas.csv`.
 
+### La carga da feedback visible
+
+El formulario de **Cargar planilla** muestra siempre qué pasó:
+
+- **Mientras sube**: el botón muestra *"Procesando planilla..."* con su
+  indicador de giro y el input queda deshabilitado.
+- **Al terminar**: un aviso verde (o amarillo si hubo filas omitidas) con el
+  título **"Se procesaron X rutas"**, el archivo procesado y el desglose
+  (leídas, nuevas, actualizadas, omitidas y total vigente). Si alguna fila se
+  omitió, el aviso permite desplegar el motivo de cada una.
+- **Si falla**: un aviso rojo con el mensaje del servidor y el detalle por fila
+  (por ejemplo `tipo_operacion invalido: "TRANSITO"`), y el botón vuelve a su
+  estado normal para reintentar.
+
+Si no se seleccionó archivo, la pantalla lo dice en vez de quedarse en
+silencio. La lista de rutas tarifadas se **recarga sola** al terminar la
+importación, con los precios ya actualizados.
+
+El backend acepta `.xlsx`, `.xls` y `.csv` con la misma interfaz: el archivo
+se lee en memoria con la librería `xlsx`, se toma **la primera hoja** y los
+encabezados se reconocen por nombre (sin distinguir mayúsculas, tildes ni
+espacios), de modo que el orden de las columnas da igual.
+
 ## Mantenedor de puertos (Jefatura Comex)
 
 La pantalla **Puertos** (`/puertos`), accesible solo para cuentas con rol `ADMIN_COMEX`,
@@ -419,17 +442,25 @@ npm run verificar:api    # solo la API
 ```
 
 - `frontend/scripts/verificar-frontend.js` maneja Chrome Headless por el
-  protocolo DevTools y comprueba 85 casos reales de interfaz: montaje, login,
+  protocolo DevTools y comprueba 91 casos reales de interfaz: montaje, login,
   conversión kg→tn en vivo, cálculo, PDF, historial, búsqueda por referencia,
-  selector de operación, costos opcionales, panel de impacto, permisos del
-  Analista, alta real de usuario pendiente de aprobación, persistencia de sesión
-  y ausencia de errores de consola.
+  selector de operación, costos opcionales, panel de impacto, **carga masiva de
+  una planilla `.xlsx` real por el formulario** (con su estado de carga, el
+  mensaje de resultado, la recarga de la tabla y el error por fila), permisos
+  del Analista, alta real de usuario pendiente de aprobación, persistencia de
+  sesión y ausencia de errores de consola.
 - `backend/scripts/verificar-api.js` recorre los endpoints de extremo a extremo y
-  comprueba 144 casos, incluidos los límites de 23 tn (20 pies) y 25 tn
+  comprueba 150 casos, incluidos los límites de 23 tn (20 pies) y 25 tn
   (40 pies), la selección automática por costo, las rutas Chile → Callao, la
   separación entre importación y exportación, los costos opcionales, la
-  referencia correlativa, el registro pendiente de aprobación, el aislamiento
-  por rol y el rate limiting.
+  referencia correlativa, la **carga de un `.xlsx` real y de un `.csv`** (con
+  fila inválida y con todas las filas inválidas), el registro pendiente de
+  aprobación, el aislamiento por rol y el rate limiting.
+
+> La suite de API **sincroniza antes de comprobar** los precios de demostración
+> que usa (900 USD, 970 USD, 2450 USD…): si una corrida anterior quedó a
+> medias, la suite falla por los datos y no por el código. Al terminar deja
+> los precios como estaban.
 
 > El orden importa: la prueba de la API es la última a propósito, porque agota
 > el cupo de 20 intentos de login para comprobar el bloqueo. Si la ejecutas por
